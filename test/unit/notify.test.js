@@ -105,10 +105,14 @@ describe("createNotifier", () => {
     try {
       await quietly(async () => {
         const fast = createNotifier(resolveConfig({ barkKey: "k", barkServer: `http://127.0.0.1:${port}`, notifyOnDone: true }));
-        fast.event("done", "阅读完成");
+        const outcome = fast.event("done", "阅读完成");
         assert.equal(fast.pendingCount(), 1);
         assert.equal(await fast.flush(5000), true);
         assert.equal(fast.pendingCount(), 0);
+        assert.deepEqual(await outcome, { attempted: 1, delivered: 1 }, "event 返回尝试与成功的渠道数");
+        assert.equal(await fast.event("start", "未开启的事件"), null);
+        const refused = createNotifier(resolveConfig({ barkKey: "k", barkServer: "http://127.0.0.1:1", notifyOnDone: true }));
+        assert.deepEqual(await refused.event("done", "发不出去"), { attempted: 1, delivered: 0 });
 
         const slow = createNotifier(resolveConfig({ barkKey: "k", barkServer: `http://127.0.0.1:${port}/slow`, notifyOnDone: true }));
         slow.event("done", "阅读完成");

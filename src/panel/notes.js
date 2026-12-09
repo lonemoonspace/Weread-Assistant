@@ -6,6 +6,7 @@ const { BOOK_ID_PATTERN, fetchBookNotes, fetchNotebooks, organizeNotes, renderBo
 const { ensurePrivateDir, writeFileAtomic } = require("../shared/files");
 const { accountDataDir, resolveAccountConfig } = require("./config");
 const { dateInZone } = require("./dates");
+const { buildJournal, flattenNotes } = require("./journal");
 
 /**
  * 笔记同步：用账号的微信读书 API Key 读取本人的笔记，保存到账号数据目录的 notes/ 中：
@@ -198,6 +199,47 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     return { hits, truncated: false };
   }
 
+  // 一本书的 Markdown 文本；没有时为 null
+  function markdownText(accountId, bookId) {
+    const file = markdownOf(accountId, bookId);
+    try {
+      return file ? fs.readFileSync(file.file, "utf8") : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 已同步的全部书的划线与想法（每周报告统计新增笔记用）；还没有同步过时为 null
+  // excludeRemoved：不含在微信读书中已经删光笔记的书（removed）
+  function syncedBooks(accountId, { excludeRemoved = false } = {}) {
+    const index = readIndex(accountId);
+    if (!index || !index.syncedAt) {
+      return null;
+    }
+    return index.books
+      .filter((entry) => !(excludeRemoved && entry.removed))
+      .map((entry) => readJson(bookFile(accountId, entry.bookId)))
+      .filter((saved) => saved && Array.isArray(saved.highlights) && Array.isArray(saved.reviews));
+  }
+
+  // 读书日记：按日期排列的笔记。摊平后的笔记按账号缓存，同步（成功或失败）后与时区变化后重建
+  const journalCache = new Map();
+  function journal(accountId, { before = "" } = {}) {
+    const index = readIndex(accountId);
+    const { timezone } = store.get().settings;
+    const today = dateInZone(new Date(clock.now()), timezone);
+    if (!index || !index.syncedAt) {
+      return { synced: false, ...buildJournal([], { today, before }) };
+    }
+    const key = `${index.syncedAt}|${index.lastErrorAt || ""}|${timezone}`;
+    let cached = journalCache.get(accountId);
+    if (!cached || cached.key !== key) {
+      cached = { key, items: flattenNotes(syncedBooks(accountId) || [], timezone) };
+      journalCache.set(accountId, cached);
+    }
+    return { synced: true, ...buildJournal(cached.items, { today, before }) };
+  }
+
   // 全部书的 Markdown 合成一份（按书单顺序，已没有笔记的书在最后）；还没有同步过时为 null
   function allMarkdown(accountId) {
     const index = readIndex(accountId);
@@ -350,7 +392,10 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     book,
     markdownOf,
     allMarkdown,
+    markdownText,
     search,
+    syncedBooks,
+    journal,
     sync,
     tick,
     isRunning: (accountId) => running.has(accountId),
