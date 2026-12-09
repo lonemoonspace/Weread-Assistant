@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { PanelError, badRequest, rejectUnsafeName } = require("./errors");
 const { normalizeChallenge } = require("./challenge");
+const { dateInZone } = require("./dates");
 const { ACCOUNT_ID_PATTERN, accountDataDir, applyConfigPatch, maskValues } = require("./config");
 const { nextRunInfo, publicSchedule } = require("./schedules");
 const { ensurePrivateDir } = require("../shared/files");
@@ -43,6 +44,7 @@ function publicAccount(account, panelDataDir, timezone) {
     overrides: maskValues(account.overrides),
     challenge: account.challenge,
     goal: account.goal || null,
+    split: account.split || null,
     schedules: account.schedules.map((rule) => publicSchedule(rule, timezone)),
     ...nextRunView(account, timezone),
     hasCookies: fs.existsSync(path.join(accountDataDir(panelDataDir, account.id), "cookies.json")),
@@ -85,6 +87,7 @@ async function createAccount(store, panelDataDir, body) {
       schedules: [],
       challenge: null,
       goal: null,
+      split: null,
     });
   });
   return findAccount(data, id);
@@ -113,7 +116,7 @@ async function updateAccount(store, id, body = {}) {
       account.overrides = applyConfigPatch(account.overrides, body.overrides);
     }
     if (body.challenge !== undefined) {
-      account.challenge = normalizeChallenge(body.challenge);
+      account.challenge = normalizeChallenge(body.challenge, { today: dateInZone(new Date(), draft.settings.timezone) });
     }
   });
   return findAccount(data, id);
