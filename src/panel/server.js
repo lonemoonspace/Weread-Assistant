@@ -9,6 +9,13 @@ const { CSRF_HEADER, SESSION_COOKIE, createSessionCookies, csrfGuard, securityHe
 const { identifySession, passwordLoginState, requireSession } = require("./http/session");
 const { accountRoutes } = require("./http/routes/accounts");
 const { officialRoutes } = require("./http/routes/official");
+const { tokenRoutes } = require("./http/routes/tokens");
+const { v1Routes } = require("./http/routes/v1");
+const { mcpRoutes } = require("./http/routes/mcp");
+const { createMcp } = require("./mcp");
+const { createTokenAuth } = require("./http/token-auth");
+const { createAgent } = require("./agent");
+const { createTokens } = require("./tokens");
 const { authRoutes, publicAuthRoutes } = require("./http/routes/auth");
 const { BACKUP_IMPORT_PATH, backupRoutes } = require("./http/routes/backup");
 const { eventRoutes } = require("./http/routes/events");
@@ -21,6 +28,7 @@ const { passkeyRelyingParty } = require("./options");
 const { createPasskeys } = require("./passkeys");
 const { createPlanner } = require("./planner");
 const { createNotesService } = require("./notes");
+const { createReportService } = require("./reports");
 const { createRunner } = require("./runner");
 const { cleanupRunTempDirs } = require("./runner/process");
 const { markInterruptedRuns, restrictRunDirs } = require("./runs");
@@ -44,12 +52,18 @@ function createPanelApp(
     passkeys,
     planner = null,
     notes = null,
+    reports = null,
     checkLocalBrowser = createLocalBrowserChecker(process.env, { timeoutMs: options.browserVersionTimeoutMs }),
   }
 ) {
   const cookies = createSessionCookies(options);
   // 各组接口共用的依赖
-  const ctx = { options, dataDir: path.resolve(options.dataDir), auth, store, runner, passkeys, planner, notes, checkLocalBrowser, cookies };
+  const ctx = { options, dataDir: path.resolve(options.dataDir), auth, store, runner, passkeys, planner, notes, reports, checkLocalBrowser, cookies };
+  // API 令牌：管理接口在面板会话下，api/v1 用令牌认证。options.tokens：测试时替换时钟
+  ctx.tokens = createTokens({ store, ...options.tokens });
+  ctx.agent = createAgent({ dataDir: ctx.dataDir, store, runner, planner, notes, reports });
+  ctx.tokenAuth = createTokenAuth({ tokens: ctx.tokens });
+  ctx.mcp = createMcp({ agent: ctx.agent, store });
 
   const app = express();
   app.disable("x-powered-by");
@@ -74,6 +88,10 @@ function createPanelApp(
   router.use(identifySession(ctx));
   router.use(pageRoutes());
 
+  // 令牌认证的接口在面板接口之前：不经过面板的会话、自定义请求头与请求体检查
+  router.use("/api/v1", v1Routes(ctx));
+  router.use("/mcp", mcpRoutes(ctx));
+
   const api = express.Router();
   api.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -94,6 +112,7 @@ function createPanelApp(
   api.use(statsRoutes(ctx));
   api.use(eventRoutes(ctx));
   api.use(backupRoutes(ctx));
+  api.use(tokenRoutes(ctx));
   api.use((req, res) => {
     res.status(404).json({ error: "not_found" });
   });
@@ -133,6 +152,7 @@ async function startPanel(options) {
   let scheduler;
   let planner;
   let notes;
+  let reports;
   let cleanupTimer;
   let auth;
   try {
@@ -210,7 +230,9 @@ async function startPanel(options) {
     });
     // options.notes：测试时替换时钟、去掉请求间隔
     notes = createNotesService({ dataDir: options.dataDir, store, officialOptions: options.officialApi, ...options.notes });
-    const app = createPanelApp(options, { auth, store, runner, passkeys, planner, notes, checkLocalBrowser });
+    // options.reports：测试时替换时钟与发送
+    reports = createReportService({ dataDir: options.dataDir, store, notes, officialOptions: options.officialApi, publicUrl: options.publicUrl, ...options.reports });
+    const app = createPanelApp(options, { auth, store, runner, passkeys, planner, notes, reports, checkLocalBrowser });
     scheduler = createScheduler({ store, runner, onFire: (accountId, rule) => planner.fireSchedule(accountId, rule) });
     server = http.createServer(app);
     // 面板通常在 cloudflared、nginx 等反向代理之后：空闲连接的保持时间要长于代理的（常见为 60–90 秒），
@@ -232,6 +254,7 @@ async function startPanel(options) {
     checkLocalBrowser().catch(() => {});
     planner.start();
     notes.start();
+    reports.start();
 
     // 停止：不再接受新连接；结束进行中的运行（期间实时推送仍可送达）；断开剩余连接后释放锁
     let closing = null;
@@ -244,6 +267,7 @@ async function startPanel(options) {
       await runner.close();
       planner.close();
       await notes.close();
+      await reports.close();
       server.closeAllConnections();
       await serverClosed;
       auth.close();
@@ -256,6 +280,7 @@ async function startPanel(options) {
       scheduler,
       planner,
       notes,
+      reports,
       port: server.address().port,
       generatedPassword,
       close: () => {
@@ -273,6 +298,9 @@ async function startPanel(options) {
     }
     if (notes) {
       notes.close();
+    }
+    if (reports) {
+      reports.close();
     }
     if (auth) {
       auth.close();
