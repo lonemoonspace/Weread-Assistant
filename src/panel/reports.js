@@ -12,7 +12,7 @@ const { addDays, dateInZone, weekdayIndex } = require("./dates");
 /**
  * 每周阅读报告：每周一到面板设置 weeklyReportAt（面板时区）之后，为开启了 notifyOnWeeklyReport、填写了微信读书 API Key 的启用账号
  * 读取上周的阅读统计，经通知渠道推送一次。已发送的周记在 reports.json 中，重启后不重复发送；
- * 周一没发出去（面板停机、接口出错）时，本周内之后的日子每天再试一次。也可以在账号配置中预览与立即发送。
+ * 周一没发出去（面板停机、接口出错、渠道全部失败）时，本周内之后的日子每天到该时间再试一次。也可以在账号配置中预览与立即发送。
  */
 
 const TICK_MS = 60000;
@@ -23,10 +23,17 @@ const systemClock = {
   clearInterval: (timer) => clearInterval(timer),
 };
 
+// 所有渠道都发送失败时抛出，调用方不记为已发送；没有可用渠道或等待超时（可能已经发出）时不抛出，免得重复推送
 async function sendWeeklyReport(config, body, url = "") {
   const notifier = createNotifier(config);
-  notifier.event("weeklyReport", body, url ? { url, actions: [{ action: "view", label: "打开面板", url, clear: true }] } : {});
-  await notifier.flush();
+  const result = notifier.event("weeklyReport", body, url ? { url, actions: [{ action: "view", label: "打开面板", url, clear: true }] } : {});
+  if (!(await notifier.flush())) {
+    return;
+  }
+  const outcome = await result;
+  if (outcome && outcome.attempted > 0 && outcome.delivered === 0) {
+    throw new Error("所有通知渠道都发送失败");
+  }
 }
 
 // MM-DD
@@ -107,6 +114,9 @@ function createReportService({ dataDir, store, notes = null, officialOptions = {
     const resolved = report.config;
     delete report.config;
     await send({ ...resolved, notifyOnWeeklyReport: true }, report.text, panelLink(accountId));
+    // 记为已发送：之后到点的自动发送不再重复推送同一周
+    state.sent[accountId] = report.weekStart;
+    save();
     return report;
   }
 
@@ -122,14 +132,15 @@ function createReportService({ dataDir, store, notes = null, officialOptions = {
     }
   }
 
-  // 每分钟检查：本周一的 weeklyReportAt 之后，上周的报告还没发送的账号发送一次（每天最多尝试一次）
+  // 每分钟检查：每天到 weeklyReportAt 之后，上周的报告还没发送的账号发送一次（每天最多尝试一次；
+  // 周一没发出去时，本周之后的日子同样到这个时间再试）
   function tick() {
     const data = store.get();
     const { timezone, weeklyReportAt } = data.settings;
     const now = new Date(clock.now());
     const today = dateInZone(now, timezone);
     const time = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
-    if (weekdayIndex(today) === 0 && time < weeklyReportAt) {
+    if (time < weeklyReportAt) {
       return;
     }
     const weekStart = addDays(today, -weekdayIndex(today) - 7);
