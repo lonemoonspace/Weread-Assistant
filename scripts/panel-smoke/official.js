@@ -140,6 +140,8 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
         ["/user/notebooks", "/book/bookmarklist", "/review/list/mine"]
       );
       assert.match(fs.readFileSync(path.join(notesDir, "markdown", "测试之书.md"), "utf8"), /## 书评与其他想法\n\n新想法/);
+      // 搜索按文件修改时间缓存：重新同步后能搜到新内容
+      assert.deepStrictEqual((await panel.call("GET", `api/accounts/me/notes/search?q=${encodeURIComponent("新想法")}`)).json.hits.map((hit) => hit.reviews), [["新想法"]]);
 
       // API Key 失效：记下原因，保留已同步的内容
       await panel.call("PATCH", "api/accounts/me", { overrides: { wereadApiKey: "wrk-expired-key-1234" } });

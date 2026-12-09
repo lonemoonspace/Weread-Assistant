@@ -120,8 +120,10 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
     return track(sendEvent(name, body, options));
   }
 
-  async function sendEvent(name, body, { url = "", actions = [], attachments = [], html = "", photo = null } = {}) {
+  // subtitle 可覆盖事件的默认副标题（例如面板中笔记同步失败沿用 failure 的开关与样式，但不显示“运行失败”）
+  async function sendEvent(name, body, { url = "", actions = [], attachments = [], html = "", photo = null, subtitle: customSubtitle = "" } = {}) {
     const spec = NOTIFY_EVENTS[name];
+    const subtitle = customSubtitle || spec.subtitle;
     if (!isEnabled(name)) {
       console.info(`通知事件「${spec.subtitle}」未开启，跳过推送`);
       return;
@@ -131,7 +133,7 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
     const tasks = [
       notify(config, title, body, {
         event: name,
-        subtitle: spec.subtitle,
+        subtitle,
         level: spec.level,
         sound: spec.sound,
         url,
@@ -141,7 +143,7 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
     ];
     if (canSendEmail(config)) {
       tasks.push(
-        sendMail(config, `${title} · ${spec.subtitle}`, body, attachments, { heading: title, html })
+        sendMail(config, `${title} · ${subtitle}`, body, attachments, { heading: title, html })
       );
     }
     await Promise.allSettled(tasks);
