@@ -1,3 +1,4 @@
+const { CONFIG_SCHEMA } = require("../config/schema");
 const { postJson } = require("../shared/http");
 
 /**
@@ -9,15 +10,19 @@ const { postJson } = require("../shared/http");
 const GATEWAY_URL = "https://i.weread.qq.com/api/agent/gateway";
 // 按这个版本的接口说明实现；服务端只据此提示升级（upgrade_info），不影响回包
 const SKILL_VERSION = "1.0.6";
-// 官方只说明格式为 wrk-xxxxxxxx：只检查前缀与长度，不限定字符
-const API_KEY_PATTERN = /^wrk-[!-~]{8,200}$/;
+// 官方只说明格式为 wrk-xxxxxxxx：只检查前缀与长度，不限定字符。格式只在配置项清单中定义一处
+const API_KEY_PATTERN = CONFIG_SCHEMA.find((field) => field.key === "wereadApiKey").pattern;
 const DEFAULT_TIMEOUT_MS = 20000;
 // 一本书的划线与想法可能有几千条
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-// 网关偶尔返回 499（上游超时）：等一会儿重试
-const RETRY_STATUSES = [499, 502, 503, 504];
+// 网关偶尔返回 499（上游超时）或 5xx：等一会儿重试。501（未实现）重试也不会好，不重试
+const RETRY_STATUSES = [499, 500, 502, 503, 504];
 const RETRY_DELAY_MS = 2000;
 const MAX_ATTEMPTS = 3;
+// 微信读书表示登录态失效的错误码（-2010 用户不存在、-2012 登录超时、-2013 鉴权失败）
+const KEY_ERRCODES = [-2010, -2012, -2013];
+// 错误码不在上面时按提示文字判断；不含泛泛的“登录”，免得“请先登录某功能”之类的提示被当成 API Key 失效
+const KEY_MESSAGE_PATTERN = /api.?key|token|鉴权|授权|unauthori[sz]ed|auth(?:entication|orization)?\b/i;
 
 class OfficialApiError extends Error {
   // kind：key（API Key 无效或过期）、network（连接、超时、5xx）、api（接口返回 errcode）、format（回包不是 JSON）
@@ -32,8 +37,15 @@ class OfficialApiError extends Error {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 原文与 URL 编码后的形式都替换为掩码
 function maskKey(text, apiKey) {
-  return apiKey ? String(text).split(apiKey).join("wrk-••••••") : String(text);
+  let masked = String(text);
+  if (apiKey) {
+    for (const form of new Set([apiKey, encodeURIComponent(apiKey)])) {
+      masked = masked.split(form).join("wrk-••••••");
+    }
+  }
+  return masked;
 }
 
 // apiKey：用户的 API Key；gatewayUrl、post、retryDelayMs 供测试替换
@@ -70,8 +82,8 @@ function createOfficialApi({ apiKey, gatewayUrl = GATEWAY_URL, timeoutMs = DEFAU
       const errcode = Number(body.errcode || 0);
       if (errcode !== 0) {
         const message = maskKey(body.errmsg || body.msg || body.message || "未知错误", apiKey).slice(0, 200);
-        // 鉴权失败的错误码官方没有列出：按提示文字判断
-        const kind = /key|token|鉴权|授权|登录|auth/i.test(message) ? "key" : "api";
+        // 官方没有列出鉴权失败的错误码：先看已知的登录态错误码，再按提示文字判断
+        const kind = KEY_ERRCODES.includes(errcode) || KEY_MESSAGE_PATTERN.test(message) ? "key" : "api";
         throw new OfficialApiError(kind, `微信读书接口 ${apiName} 出错（${errcode}）：${message}`, { status: result.status, errcode });
       }
       return body;

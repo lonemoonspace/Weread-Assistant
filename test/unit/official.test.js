@@ -41,6 +41,8 @@ describe("微信读书官方 API 客户端", () => {
       [{ ok: false, status: 401, body: "", error: "" }, "key"],
       [{ ok: true, status: 200, body: "<html>", error: "" }, "format"],
       [{ ok: false, status: 400, body: "", error: "" }, "network"],
+      [{ ok: true, status: 200, body: JSON.stringify({ errcode: 100, errmsg: "请先登录微信读书 App 开通该功能" }), error: "" }, "api"],
+      [{ ok: true, status: 200, body: JSON.stringify({ errcode: 101, errmsg: "invalid api key" }), error: "" }, "key"],
     ];
     for (const [response, kind] of cases) {
       const { post } = fakePost([response]);
@@ -53,6 +55,15 @@ describe("微信读书官方 API 客户端", () => {
     }
   });
 
+  it("URL 编码后回显的 API Key 也被遮住", async () => {
+    const key = "wrk-abc/def+ghi=123";
+    const { post } = fakePost([{ ok: true, status: 200, body: JSON.stringify({ errcode: 100, errmsg: `bad ${encodeURIComponent(key)} / ${key}` }), error: "" }]);
+    await assert.rejects(createOfficialApi({ apiKey: key, post }).call("/x"), (e) => {
+      assert.ok(!e.message.includes(key) && !e.message.includes(encodeURIComponent(key)), e.message);
+      return true;
+    });
+  });
+
   it("499、5xx 与网络错误时重试，最多 3 次", async () => {
     const { post, calls } = fakePost([
       { ok: false, status: 499, body: "", error: "" },
@@ -62,6 +73,14 @@ describe("微信读书官方 API 客户端", () => {
     const api = createOfficialApi({ apiKey: KEY, post, retryDelayMs: 1 });
     assert.deepEqual((await api.call("/user/notebooks")).books, []);
     assert.equal(calls.length, 3);
+
+    // 500 重试；501（未实现）不重试
+    const flaky = fakePost([{ ok: false, status: 500, body: "", error: "" }, ok({ errcode: 0 })]);
+    await createOfficialApi({ apiKey: KEY, post: flaky.post, retryDelayMs: 1 }).call("/user/notebooks");
+    assert.equal(flaky.calls.length, 2);
+    const unimplemented = fakePost([{ ok: false, status: 501, body: "", error: "" }]);
+    await assert.rejects(createOfficialApi({ apiKey: KEY, post: unimplemented.post, retryDelayMs: 1 }).call("/x"), /HTTP 501/);
+    assert.equal(unimplemented.calls.length, 1);
 
     const failing = fakePost([
       { ok: false, status: 503, body: "", error: "" },
