@@ -120,6 +120,25 @@ describe("笔记读取与整理", () => {
     assert.deepEqual(api.calls.map((call) => call.params), [{ count: 50 }, { count: 50, lastSort: 20 }]);
   });
 
+  it("跳过格式不对的 bookId；sort 不前进时停止翻页", async () => {
+    let requests = 0;
+    const api = fakeApi({
+      "/user/notebooks": () => {
+        requests += 1;
+        return { hasMore: 1, books: [{ bookId: "../../etc", sort: 5 }, { bookId: "ok_1", sort: 5 }] };
+      },
+    });
+    const result = await fetchNotebooks(api);
+    assert.deepEqual(result.books.map((book) => book.bookId), ["ok_1"]);
+    assert.equal(requests, 2, "第二页的 sort 与第一页相同，不再继续");
+  });
+
+  it("没有日期的笔记在 Markdown 中不输出空的强调", () => {
+    const notes = { chapters: [], highlights: [{ id: "m", chapterUid: 1, range: "1-2", text: "划线", createTime: 0, color: 0 }], reviews: [{ id: "r", content: "书评", abstract: "", range: "", chapterUid: 0, createTime: 0, star: -1 }] };
+    const markdown = renderBookMarkdown({ title: "书" }, notes, { formatDate: (seconds) => (seconds ? "D" : "") });
+    assert.ok(!markdown.includes("**"), markdown);
+  });
+
   it("想法按 synckey 翻页；跳过书签；按章节整理，想法挂在对应划线下面", async () => {
     const reviewPages = [
       { hasMore: 1, synckey: 2, reviews: [

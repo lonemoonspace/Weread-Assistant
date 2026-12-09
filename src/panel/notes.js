@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { createNotifier } = require("../notify");
 const { OfficialApiError, createOfficialApi } = require("../official/api");
-const { fetchBookNotes, fetchNotebooks, organizeNotes, renderBookMarkdown } = require("../official/notes");
+const { BOOK_ID_PATTERN, fetchBookNotes, fetchNotebooks, organizeNotes, renderBookMarkdown } = require("../official/notes");
 const { ensurePrivateDir, writeFileAtomic } = require("../shared/files");
 const { accountDataDir, resolveAccountConfig } = require("./config");
 const { dateInZone } = require("./dates");
@@ -54,7 +54,7 @@ function markdownNames(books) {
 
 async function sendNotesFailure(config, body) {
   const notifier = createNotifier(config);
-  notifier.event("failure", body);
+  notifier.event("failure", body, { subtitle: "笔记同步失败" });
   await notifier.flush();
 }
 
@@ -119,7 +119,7 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
 
   // 一本书整理后的笔记（页面使用）；没有同步过时为 null
   function book(accountId, bookId) {
-    if (!/^[\w-]{1,64}$/.test(bookId)) {
+    if (!BOOK_ID_PATTERN.test(bookId)) {
       return null;
     }
     const saved = readJson(bookFile(accountId, bookId));
@@ -217,6 +217,8 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
       return { books: notebooks.books.length, fetched };
     } catch (e) {
       const message = e instanceof OfficialApiError ? e.message : `同步出错：${e.message}`;
+      // 已经重新读取并写好文件的书在书单中同步更新，使书单与 books/、markdown/ 中的文件一致；
+      // syncedAt 保持上次完整同步的时间，其余的书保留上次的结果，下次同步时再读取
       try {
         saveIndex({ lastError: message, lastErrorAt: new Date(clock.now()).toISOString() });
       } catch (writeError) {
