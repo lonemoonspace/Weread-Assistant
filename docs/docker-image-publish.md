@@ -82,12 +82,12 @@ flowchart TD
 
 ### 每周重建与漏洞扫描
 
-`.github/workflows/rebuild.yml` 每周一 02:17 UTC 运行，也可以手动运行（可选“没有更新时也重建”）：
+`.github/workflows/rebuild.yml` 每周一 02:17 UTC 定时运行，只检查与扫描、不重建；需要更新镜像中的系统包时在 Actions 中手动运行（可选“没有更新时也重建”）。定时重建会覆盖版本号标签与 `latest`，使 WUD、Watchtower 等工具每周重启一次容器，因此改为手动：
 
 | 步骤 | 说明 |
 | --- | --- |
 | 检查 | 在已发布的 `latest` 中运行 `apk update` 与 `apk version -l '<'`，列出可以升级的系统包（如 Chromium 的安全更新）；比较镜像中与基础镜像当前的 Node.js 版本。结果写入工作流摘要 |
-| 重建 | 有更新时检出最近一个正式版本的 tag（不是 `main`），用相同的源码按发布流程重新构建、检查两个架构，覆盖推送该版本号 tag 与 `latest`。期间已经发布了更新的版本、`latest` 指向的版本比这个新时，不改动 `latest`（版本号读自 `latest` 的 `org.opencontainers.image.version` 标签，多架构清单读不到时改读清单中第一个平台的镜像，见 `scripts/image-version.js`；仍读不到时也不改动，并在运行中给出警告）。最近的正式版本早于 0.4.0（没有按摘要推送的脚本）时只检查、不重建。因此固定版本号的用户也能拿到浏览器的安全更新 |
+| 重建 | 只在手动运行时进行：有更新（或选择强制重建）时检出最近一个正式版本的 tag（不是 `main`），用相同的源码按发布流程重新构建、检查两个架构，覆盖推送该版本号 tag 与 `latest`。期间已经发布了更新的版本、`latest` 指向的版本比这个新时，不改动 `latest`（版本号读自 `latest` 的 `org.opencontainers.image.version` 标签，多架构清单读不到时改读清单中第一个平台的镜像，见 `scripts/image-version.js`；仍读不到时也不改动，并在运行中给出警告）。最近的正式版本早于 0.4.0（没有按摘要推送的脚本）时只检查、不重建。这样固定版本号的用户也能拿到浏览器的安全更新 |
 | 扫描 | 用 Trivy 扫描 `latest`，只列出已有修复版本的高危与严重漏洞，写入工作流摘要；有的话创建或更新 issue“镜像中有可修复的高危漏洞”（只报告，不阻断） |
 | 基础镜像 | Docker Hub 上出现下一个 Alpine 稳定版的 Node.js 镜像（如 `node:24-alpine3.25`）时开 issue 提醒升级（Alpine 只在最新的稳定分支更新 Chromium） |
 
