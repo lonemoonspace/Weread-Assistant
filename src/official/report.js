@@ -5,7 +5,7 @@
  */
 
 const WEEK_SECONDS = 7 * 24 * 3600;
-// 官方周期按北京时间归一化：回包没有 baseTime 时，用北京时间的周一零点
+// 官方周期按北京时间归一化：统计新增笔记的窗口从北京时间的周一零点开始
 const CHINA_OFFSET_SECONDS = 8 * 3600;
 const TOP_BOOKS = 3;
 
@@ -47,7 +47,8 @@ async function fetchWeeklyReport(api, weekStart) {
   const middle = Math.floor(Date.UTC(y, m - 1, d + 3, 12) / 1000);
   const current = summarize(await api.call("/readdata/detail", { mode: "weekly", baseTime: middle }));
   const previous = summarize(await api.call("/readdata/detail", { mode: "weekly", baseTime: middle - WEEK_SECONDS }));
-  const startSeconds = current.baseTime || Math.floor(Date.UTC(y, m - 1, d) / 1000) - CHINA_OFFSET_SECONDS;
+  // 不用回包中的 baseTime：官方没有说明它是周期起点还是请求中的时间，后者会让窗口后移半周
+  const startSeconds = Math.floor(Date.UTC(y, m - 1, d) / 1000) - CHINA_OFFSET_SECONDS;
   return { weekStart, startSeconds, current, previous };
 }
 
