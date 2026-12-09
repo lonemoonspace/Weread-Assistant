@@ -204,7 +204,9 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     if (!index || !index.syncedAt) {
       return null;
     }
+    // 在微信读书中已经删光笔记的书（removed）不计入
     return index.books
+      .filter((entry) => !entry.removed)
       .map((entry) => readJson(bookFile(accountId, entry.bookId)))
       .filter((saved) => saved && Array.isArray(saved.highlights) && Array.isArray(saved.reviews));
   }

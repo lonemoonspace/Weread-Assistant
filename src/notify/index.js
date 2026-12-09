@@ -84,8 +84,11 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
 
   function track(promise) {
     const tracked = promise.then(
-      () => {},
-      (e) => console.warn("发送通知出错:", e?.message || e)
+      (value) => value,
+      (e) => {
+        console.warn("发送通知出错:", e?.message || e);
+        return null;
+      }
     );
     pending.add(tracked);
     tracked.finally(() => pending.delete(tracked));
@@ -115,7 +118,8 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
     return done;
   }
 
-  // 按事件开关向推送渠道与邮件发送；attachments 为邮件附件（见 email.js 的 toMailAttachments），html 为自定义邮件正文
+  // 按事件开关向推送渠道与邮件发送；attachments 为邮件附件（见 email.js 的 toMailAttachments），html 为自定义邮件正文。
+  // 返回的 Promise 不会 reject：发送完成后为 { attempted, delivered }（尝试与成功的渠道数，邮件算一个），事件未开启或出错时为 null
   function event(name, body, options = {}) {
     return track(sendEvent(name, body, options));
   }
@@ -126,7 +130,7 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
     const subtitle = customSubtitle || spec.subtitle;
     if (!isEnabled(name)) {
       console.info(`通知事件「${spec.subtitle}」未开启，跳过推送`);
-      return;
+      return null;
     }
 
     const title = notificationTitle(config);
@@ -146,7 +150,15 @@ function createNotifier(config, { loginLinkIntervalMs = 0, panelLink = "" } = {}
         sendMail(config, `${title} · ${subtitle}`, body, attachments, { heading: title, html })
       );
     }
-    await Promise.allSettled(tasks);
+    const [pushed, mailed] = await Promise.allSettled(tasks);
+    const results = pushed.status === "fulfilled" && Array.isArray(pushed.value) ? pushed.value : [];
+    let attempted = results.length;
+    let delivered = results.filter((item) => item.ok).length;
+    if (mailed) {
+      attempted += 1;
+      delivered += mailed.status === "fulfilled" && mailed.value ? 1 : 0;
+    }
+    return { attempted, delivered };
   }
 
   // 推送登录链接。解析不出登录链接（loginUrl 为空）时，有面板地址则推送面板链接，在面板中扫码。

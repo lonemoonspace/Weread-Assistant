@@ -227,7 +227,7 @@ describe("每周阅读报告", () => {
     );
   });
 
-  it("没有阅读、前一周没有阅读、持平与减少；没有同步过笔记时不写笔记一行；回包没有 baseTime 时按北京时间周一零点", async () => {
+  it("没有阅读、前一周没有阅读、持平与减少；没有同步过笔记时不写笔记一行；新增笔记的窗口总是从北京时间周一零点开始", async () => {
     const make = (current, previous) => ({ current: { totalReadTime: 0, readDays: 0, dayAverageReadTime: 0, longest: [], ...current }, previous: { totalReadTime: 0, ...previous } });
     assert.equal(renderWeeklyReport(make({}, {}), { weekLabel: "W" }), "W 在微信读书中没有阅读记录。\n数据来自微信读书 API，包含在手机上的阅读。");
     assert.match(renderWeeklyReport(make({ totalReadTime: 600, readDays: 1, dayAverageReadTime: 85 }, {}), { weekLabel: "W" }), /\n前一周没有阅读记录\n/);
@@ -237,6 +237,9 @@ describe("每周阅读报告", () => {
 
     const api = fakeApi({ "/readdata/detail": () => ({}) });
     assert.equal((await fetchWeeklyReport(api, "2025-11-10")).startSeconds, Date.UTC(2025, 10, 9, 16) / 1000);
+    // 回包回显请求中的 baseTime（周四正午）时也不采用，窗口仍从北京时间周一零点开始
+    const echo = fakeApi({ "/readdata/detail": (params) => ({ baseTime: params.baseTime }) });
+    assert.equal((await fetchWeeklyReport(echo, "2025-11-10")).startSeconds, Date.UTC(2025, 10, 9, 16) / 1000);
   });
 
   it("新增笔记按 createTime 落在这一周内统计", () => {

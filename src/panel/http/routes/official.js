@@ -74,6 +74,7 @@ function officialRoutes({ dataDir, store, options, notes, reports }) {
   // 每周阅读报告：预览上周的报告，或立即发送到账号的通知渠道
   async function weeklyReport(req, res, action) {
     findAccount(store.get(), req.params.id);
+    // 只为没有 API Key 或格式不对时返回 400；创建客户端不发请求，报告服务里再建一个也没有开销
     apiFor(req.params.id);
     try {
       const report = await action(req.params.id);
