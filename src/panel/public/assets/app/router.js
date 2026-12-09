@@ -1,7 +1,7 @@
 import { reactive } from "../vendor/vue.esm-browser.prod.js";
 
 // 基于 hash 的路由：页面地址不变，部署在子路径下时相对路径始终正确
-export const ACCOUNT_TABS = ["live", "history", "calendar", "notes", "config", "schedules"];
+export const ACCOUNT_TABS = ["live", "history", "calendar", "notes", "schedules", "config"];
 export const ACCOUNT_TAB_LABELS = { live: "实时", history: "历史", calendar: "打卡日历", notes: "笔记", schedules: "调度", config: "配置" };
 
 export const route = reactive({ name: "overview", params: {} });
