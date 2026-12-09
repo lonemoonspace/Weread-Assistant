@@ -41,6 +41,8 @@ describe("微信读书官方 API 客户端", () => {
       [{ ok: false, status: 401, body: "", error: "" }, "key"],
       [{ ok: true, status: 200, body: "<html>", error: "" }, "format"],
       [{ ok: false, status: 400, body: "", error: "" }, "network"],
+      [{ ok: true, status: 200, body: JSON.stringify({ errcode: 100, errmsg: "请先登录微信读书 App 开通该功能" }), error: "" }, "api"],
+      [{ ok: true, status: 200, body: JSON.stringify({ errcode: 101, errmsg: "invalid api key" }), error: "" }, "key"],
     ];
     for (const [response, kind] of cases) {
       const { post } = fakePost([response]);
@@ -53,6 +55,15 @@ describe("微信读书官方 API 客户端", () => {
     }
   });
 
+  it("URL 编码后回显的 API Key 也被遮住", async () => {
+    const key = "wrk-abc/def+ghi=123";
+    const { post } = fakePost([{ ok: true, status: 200, body: JSON.stringify({ errcode: 100, errmsg: `bad ${encodeURIComponent(key)} / ${key}` }), error: "" }]);
+    await assert.rejects(createOfficialApi({ apiKey: key, post }).call("/x"), (e) => {
+      assert.ok(!e.message.includes(key) && !e.message.includes(encodeURIComponent(key)), e.message);
+      return true;
+    });
+  });
+
   it("499、5xx 与网络错误时重试，最多 3 次", async () => {
     const { post, calls } = fakePost([
       { ok: false, status: 499, body: "", error: "" },
@@ -62,6 +73,14 @@ describe("微信读书官方 API 客户端", () => {
     const api = createOfficialApi({ apiKey: KEY, post, retryDelayMs: 1 });
     assert.deepEqual((await api.call("/user/notebooks")).books, []);
     assert.equal(calls.length, 3);
+
+    // 500 重试；501（未实现）不重试
+    const flaky = fakePost([{ ok: false, status: 500, body: "", error: "" }, ok({ errcode: 0 })]);
+    await createOfficialApi({ apiKey: KEY, post: flaky.post, retryDelayMs: 1 }).call("/user/notebooks");
+    assert.equal(flaky.calls.length, 2);
+    const unimplemented = fakePost([{ ok: false, status: 501, body: "", error: "" }]);
+    await assert.rejects(createOfficialApi({ apiKey: KEY, post: unimplemented.post, retryDelayMs: 1 }).call("/x"), /HTTP 501/);
+    assert.equal(unimplemented.calls.length, 1);
 
     const failing = fakePost([
       { ok: false, status: 503, body: "", error: "" },
@@ -99,6 +118,25 @@ describe("笔记读取与整理", () => {
     assert.deepEqual(result.books.map((book) => book.bookId), ["a", "b", "c"]);
     assert.deepEqual([result.totalBookCount, result.totalNoteCount, result.books[2].finished, result.books[2].author], [3, 9, true, "作者"]);
     assert.deepEqual(api.calls.map((call) => call.params), [{ count: 50 }, { count: 50, lastSort: 20 }]);
+  });
+
+  it("跳过格式不对的 bookId；sort 不前进时停止翻页", async () => {
+    let requests = 0;
+    const api = fakeApi({
+      "/user/notebooks": () => {
+        requests += 1;
+        return { hasMore: 1, books: [{ bookId: "../../etc", sort: 5 }, { bookId: "ok_1", sort: 5 }] };
+      },
+    });
+    const result = await fetchNotebooks(api);
+    assert.deepEqual(result.books.map((book) => book.bookId), ["ok_1"]);
+    assert.equal(requests, 2, "第二页的 sort 与第一页相同，不再继续");
+  });
+
+  it("没有日期的笔记在 Markdown 中不输出空的强调", () => {
+    const notes = { chapters: [], highlights: [{ id: "m", chapterUid: 1, range: "1-2", text: "划线", createTime: 0, color: 0 }], reviews: [{ id: "r", content: "书评", abstract: "", range: "", chapterUid: 0, createTime: 0, star: -1 }] };
+    const markdown = renderBookMarkdown({ title: "书" }, notes, { formatDate: (seconds) => (seconds ? "D" : "") });
+    assert.ok(!markdown.includes("**"), markdown);
   });
 
   it("想法按 synckey 翻页；跳过书签；按章节整理，想法挂在对应划线下面", async () => {
@@ -189,7 +227,7 @@ describe("每周阅读报告", () => {
     );
   });
 
-  it("没有阅读、前一周没有阅读、持平与减少；没有同步过笔记时不写笔记一行；回包没有 baseTime 时按北京时间周一零点", async () => {
+  it("没有阅读、前一周没有阅读、持平与减少；没有同步过笔记时不写笔记一行；新增笔记的窗口总是从北京时间周一零点开始", async () => {
     const make = (current, previous) => ({ current: { totalReadTime: 0, readDays: 0, dayAverageReadTime: 0, longest: [], ...current }, previous: { totalReadTime: 0, ...previous } });
     assert.equal(renderWeeklyReport(make({}, {}), { weekLabel: "W" }), "W 在微信读书中没有阅读记录。\n数据来自微信读书 API，包含在手机上的阅读。");
     assert.match(renderWeeklyReport(make({ totalReadTime: 600, readDays: 1, dayAverageReadTime: 85 }, {}), { weekLabel: "W" }), /\n前一周没有阅读记录\n/);
@@ -199,6 +237,9 @@ describe("每周阅读报告", () => {
 
     const api = fakeApi({ "/readdata/detail": () => ({}) });
     assert.equal((await fetchWeeklyReport(api, "2025-11-10")).startSeconds, Date.UTC(2025, 10, 9, 16) / 1000);
+    // 回包回显请求中的 baseTime（周四正午）时也不采用，窗口仍从北京时间周一零点开始
+    const echo = fakeApi({ "/readdata/detail": (params) => ({ baseTime: params.baseTime }) });
+    assert.equal((await fetchWeeklyReport(echo, "2025-11-10")).startSeconds, Date.UTC(2025, 10, 9, 16) / 1000);
   });
 
   it("新增笔记按 createTime 落在这一周内统计", () => {

@@ -7,6 +7,8 @@ const NOTEBOOK_PAGE = 50;
 const REVIEW_PAGE = 50;
 // 防止接口一直返回 hasMore 时无限翻页
 const MAX_PAGES = 200;
+// bookId 会拼进文件路径与文件名：只接受字母、数字、下划线与连字符
+const BOOK_ID_PATTERN = /^[\w-]{1,64}$/;
 
 const str = (value) => (value === undefined || value === null ? "" : String(value));
 const int = (value) => (Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0);
@@ -25,7 +27,10 @@ async function fetchNotebooks(api) {
     for (const item of items) {
       const info = item.book && typeof item.book === "object" ? item.book : {};
       const bookId = str(item.bookId || info.bookId);
-      if (!bookId || books.some((book) => book.bookId === bookId)) {
+      if (!BOOK_ID_PATTERN.test(bookId) || books.some((book) => book.bookId === bookId)) {
+        if (bookId && !BOOK_ID_PATTERN.test(bookId)) {
+          console.warn(`笔记本概览中有格式不对的 bookId，已跳过：${bookId.slice(0, 80)}`);
+        }
         continue;
       }
       books.push({
@@ -44,7 +49,12 @@ async function fetchNotebooks(api) {
     if (int(body.hasMore) !== 1 || items.length === 0) {
       break;
     }
-    lastSort = int(items[items.length - 1].sort);
+    const nextSort = int(items[items.length - 1].sort);
+    // 游标没有前进（sort 相同或缺失）时继续翻页只会拿到同一页
+    if (nextSort === lastSort || nextSort === 0) {
+      break;
+    }
+    lastSort = nextSort;
   }
   return { ...summary, books };
 }
@@ -171,7 +181,10 @@ function renderBookMarkdown(book, notes, { formatDate, syncedAt = "" }) {
           lines.push(`${review.content.trim()}`, "");
         }
       }
-      lines.push(`*${formatDate(entry.createTime)}*`, "");
+      const date = formatDate(entry.createTime);
+      if (date) {
+        lines.push(`*${date}*`, "");
+      }
     }
   }
   if (general.length > 0) {
@@ -181,13 +194,18 @@ function renderBookMarkdown(book, notes, { formatDate, syncedAt = "" }) {
       if (review.abstract) {
         lines.push(quote(review.abstract), "");
       }
-      lines.push(review.content.trim() || "（无内容）", "", `*${formatDate(review.createTime)}${stars}*`, "");
+      lines.push(review.content.trim() || "（无内容）", "");
+      const footer = `${formatDate(review.createTime)}${stars}`.replace(/^ · /, "");
+      if (footer) {
+        lines.push(`*${footer}*`, "");
+      }
     }
   }
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
 module.exports = {
+  BOOK_ID_PATTERN,
   fetchBookNotes,
   fetchNotebooks,
   organizeNotes,
