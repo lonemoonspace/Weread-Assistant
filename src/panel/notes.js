@@ -61,6 +61,8 @@ async function sendNotesFailure(config, body) {
 function createNotesService({ dataDir, store, officialOptions = {}, clock = systemClock, notify = sendNotesFailure, delayMs = DEFAULT_DELAY_MS }) {
   const panelDataDir = path.resolve(dataDir);
   const running = new Map();
+  // 搜索用的每本书整理结果，按文件修改时间失效：accountId/bookId → { mtimeMs, size, items }
+  const searchCache = new Map();
   // 每个账号最近一次自动同步的日期（含失败）：失败后当天不再自动重试，避免每分钟请求一次
   const autoAttempted = new Map();
   let tickTimer = null;
@@ -138,6 +140,79 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     }
     const file = path.join(markdownDir(accountId), entry.file);
     return fs.existsSync(file) ? { file, name: entry.file } : null;
+  }
+
+  // 在已同步的划线与想法中搜索（不区分大小写），返回最多 limit 条：{ bookId, title, chapter, text, reviews }
+  // 一本书按章节整理后的条目（搜索用）；文件没变时用缓存，不重新读取与整理
+  function searchItems(accountId, bookId) {
+    const file = bookFile(accountId, bookId);
+    const key = `${accountId}/${bookId}`;
+    let stat;
+    try {
+      stat = fs.statSync(file);
+    } catch (_) {
+      searchCache.delete(key);
+      return [];
+    }
+    const cached = searchCache.get(key);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.items;
+    }
+    const saved = readJson(file);
+    let items = [];
+    if (saved && Array.isArray(saved.highlights) && Array.isArray(saved.reviews)) {
+      const { chapters, general } = organizeNotes(saved);
+      items = [
+        ...chapters.flatMap((chapter) => chapter.entries.map((item) => ({ chapter: chapter.title, text: item.text, reviews: item.reviews }))),
+        ...general.map((review) => ({ chapter: "", text: review.abstract, reviews: [review] })),
+      ];
+    }
+    searchCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, items });
+    return items;
+  }
+
+  function search(accountId, query, { limit = 100 } = {}) {
+    const needle = String(query || "").trim().toLowerCase();
+    const hits = [];
+    if (!needle) {
+      return { hits, truncated: false };
+    }
+    const has = (text) => String(text || "").toLowerCase().includes(needle);
+    for (const entry of (readIndex(accountId) || { books: [] }).books) {
+      const items = searchItems(accountId, entry.bookId);
+      for (const item of items) {
+        if (has(item.text) || item.reviews.some((review) => has(review.content) || has(review.abstract))) {
+          if (hits.length >= limit) {
+            return { hits, truncated: true };
+          }
+          hits.push({
+            bookId: entry.bookId,
+            title: entry.title,
+            chapter: item.chapter,
+            text: item.text,
+            reviews: item.reviews.map((review) => review.content).filter(Boolean),
+          });
+        }
+      }
+    }
+    return { hits, truncated: false };
+  }
+
+  // 全部书的 Markdown 合成一份（按书单顺序，已没有笔记的书在最后）；还没有同步过时为 null
+  function allMarkdown(accountId) {
+    const index = readIndex(accountId);
+    if (!index) {
+      return null;
+    }
+    const parts = [];
+    for (const entry of index.books) {
+      try {
+        parts.push(fs.readFileSync(path.join(markdownDir(accountId), entry.file), "utf8").trimEnd());
+      } catch (_) {
+        // 文件缺失（例如被手工删除）：跳过，下次同步时补上
+      }
+    }
+    return parts.length > 0 ? `${parts.join("\n\n---\n\n")}\n` : null;
   }
 
   async function runSync(accountId, trigger) {
@@ -274,6 +349,8 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     status,
     book,
     markdownOf,
+    allMarkdown,
+    search,
     sync,
     tick,
     isRunning: (accountId) => running.has(accountId),
