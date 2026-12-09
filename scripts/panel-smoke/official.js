@@ -161,6 +161,8 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
       assert.match(fs.readFileSync(path.join(notesDir, "markdown", "测试之书.md"), "utf8"), /## 书评与其他想法\n\n新想法/);
       const refreshed = (await panel.call("GET", "api/accounts/me/notes/journal")).json;
       assert.deepStrictEqual([refreshed.total, refreshed.days[0].items[0].reviews], [4, ["新想法"]], "同步后读书日记重新整理");
+      // 搜索按文件修改时间缓存：重新同步后能搜到新内容
+      assert.deepStrictEqual((await panel.call("GET", `api/accounts/me/notes/search?q=${encodeURIComponent("新想法")}`)).json.hits.map((hit) => hit.reviews), [["新想法"]]);
 
       // API Key 失效：记下原因，保留已同步的内容
       await panel.call("PATCH", "api/accounts/me", { overrides: { wereadApiKey: "wrk-expired-key-1234" } });
@@ -225,7 +227,15 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
       const panel = await startAuthed({
         officialApi: { gatewayUrl: gateway.url, retryDelayMs: 1 },
         notes: { delayMs: 0 },
-        reports: { clock, send: async (config, body, url) => sent.push({ account: config.accountName, toggle: config.notifyOnWeeklyReport, body, url }) },
+        reports: {
+          clock,
+          send: async (config, body, url) => {
+            sent.push({ account: config.accountName, toggle: config.notifyOnWeeklyReport, body, url });
+            if (config.accountName === "fail-d") {
+              throw new Error("所有通知渠道都发送失败");
+            }
+          },
+        },
       });
       assert.strictEqual((await panel.call("PATCH", "api/settings", { settings: { weeklyReportAt: "9:00" } })).status, 400);
       await panel.call("PATCH", "api/settings", { settings: { weeklyReportAt: "09:00" } });
@@ -278,6 +288,30 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
       const now = await panel.call("POST", "api/accounts/off-b/reports/weekly/send", {});
       assert.strictEqual(now.json.ok, true);
       assert.deepStrictEqual([sent.length, sent[1].account, sent[1].toggle], [2, "off-b", true]);
+
+      // 立即发送后记为已发送：打开开关后到点也不再重复推送
+      await panel.call("PATCH", "api/accounts/off-b", { overrides: { notifyOnWeeklyReport: true } });
+      panel.reports.tick();
+      await panel.reports.idle();
+      assert.strictEqual(sent.length, 2, "立即发送过的周不再自动发送");
+
+      // 渠道全部失败：不记为已发送；第二天到设定时间之前不重试，到时间后再试
+      await panel.call("POST", "api/accounts", { id: "fail-d", name: "fail-d" });
+      await panel.call("PATCH", "api/accounts/fail-d", { overrides: { wereadApiKey: KEY } });
+      panel.reports.tick();
+      await panel.reports.idle();
+      assert.strictEqual(sent.filter((item) => item.account === "fail-d").length, 1);
+      assert.strictEqual(JSON.parse(fs.readFileSync(path.join(panel.options.dataDir, "reports.json"), "utf8")).sent["fail-d"], undefined);
+      clock.offset = zonedTime("2025-11-18", "08:00", tz) - Date.now();
+      panel.reports.tick();
+      await panel.reports.idle();
+      assert.strictEqual(sent.filter((item) => item.account === "fail-d").length, 1, "非周一也要到设定时间才重试");
+      clock.offset = zonedTime("2025-11-18", "09:30", tz) - Date.now();
+      panel.reports.tick();
+      await panel.reports.idle();
+      assert.strictEqual(sent.filter((item) => item.account === "fail-d").length, 2, "第二天到时间后重试");
+      assert.strictEqual(sent.filter((item) => item.account === "off-b").length, 1);
+      clock.offset = zonedTime("2025-11-17", "12:00", tz) - Date.now();
       assert.strictEqual((await panel.call("GET", "api/accounts/none-c/reports/weekly")).status, 400, "没有 API Key 时 400");
 
       await panel.call("PATCH", "api/accounts/off-b", { overrides: { wereadApiKey: "wrk-wrong-key-123456" } });
