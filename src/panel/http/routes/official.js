@@ -8,7 +8,7 @@ const { badRequest } = require("../../errors");
 function officialRoutes({ dataDir, store, options }) {
   const router = express.Router();
 
-  // 账号的官方 API 客户端；没有配置 API Key 时 400
+  // 账号的官方 API 客户端；没有配置 API Key 或格式不对时 400。这里不发请求，连通性由之后的第一次调用体现
   function apiFor(accountId) {
     const data = store.get();
     const account = findAccount(data, accountId);
