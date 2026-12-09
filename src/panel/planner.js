@@ -1,14 +1,20 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { CONFIG_SCHEMA } = require("../config/schema");
 const { createNotifier } = require("../notify");
 const { writeFileAtomic } = require("../shared/files");
+const { resolveAccountConfig } = require("./config");
 const { PanelError } = require("./errors");
 const { MAX_CATCHUPS_PER_DAY } = require("./goal");
 const { dateInZone } = require("./dates");
-const { todayStats } = require("./stats");
+const { CHECK_IN_MINUTES, todayStats } = require("./stats");
 const { AUTO_TRIGGERS, RETRYABLE_ERROR_KINDS, RETRY_DELAYS_MS, retriesLeftFor, retryDelayMs } = require("./retry");
 const { describeSchedule, jitterOf, nextRuns } = require("./schedules");
+const { minuteOf, planSegments } = require("./split");
+
+// 晚间提醒时间的格式，与配置项保存时的校验同一个正则
+const WARN_AT_PATTERN = CONFIG_SCHEMA.find((field) => field.key === "checkinWarningAt").pattern;
 
 /**
  * 计划器：调度器到点触发之外的自动运行都在这里安排。
@@ -16,10 +22,15 @@ const { describeSchedule, jitterOf, nextRuns } = require("./schedules");
  * - 失败重试：自动触发的运行因出错、超时或子进程异常退出而失败时，按 5、15、30 分钟的间隔重试，只读剩余的分钟（retry.js）
  * - 调度随机延后：规则带 jitterMinutes 时，到点后随机延后 0 到该值分钟再加入队列
  * - 每日目标：每天到账号的 goal.checkAt，当天分钟数不够时补跑差额（不跨过零点，每天最多 3 次）
+ * - 扫码后补读：自动运行因扫码超时失败后，当天先不补跑；之后同一天里任何一次运行成功（说明已重新登录）就解除，
+ *   成功的是「仅登录」时接着补读：已过目标检查时间的按每日目标补差额，否则补读失败那次剩下的分钟
+ * - 分段阅读：账号设了 split 时，每天第一次检查时在时段内随机排几段阅读，到点加入队列（trigger 为 split，失败照常重试）；
+ *   当天读满 split.minutes 后取消剩下的段，与调度规则同时使用时两者叠加
+ * - 晚间断签预警：到账号配置的 checkinWarningAt，今天还没打卡、也没有正在进行或今天还会进行的运行时，经通知渠道提醒一次
  * - 启动时恢复：面板启动 startupDelayMs 后，恢复上次停止时被中断的自动运行、补触发停机期间错过的调度、执行过期的待办，
  *   都只处理宽限时间（面板设置 catchupGraceMinutes）以内的
  *
- * 待办与每天补跑的次数保存在 data/planner.json（0600，原子写入），面板重启后不丢；文件丢失或损坏时当作没有待办。
+ * 待办、每天补跑的次数与当天是否已发过断签预警保存在 data/planner.json（0600，原子写入），面板重启后不丢；文件丢失或损坏时当作没有待办。
  * 时钟与定时器经 clock 注入，测试可以直接调用 tick() 与 recover()。
  */
 
@@ -73,7 +84,7 @@ function zonedTime(date, time, timezone) {
 }
 
 function emptyState() {
-  return { version: STATE_VERSION, lastCheckAt: null, pending: [], catchups: {} };
+  return { version: STATE_VERSION, lastCheckAt: null, pending: [], catchups: {}, checkinWarned: {}, splits: {} };
 }
 
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -112,7 +123,42 @@ function loadState(file) {
     lastCheckAt: typeof raw.lastCheckAt === "string" && !Number.isNaN(Date.parse(raw.lastCheckAt)) ? raw.lastCheckAt : null,
     pending,
     catchups: isPlainObject(raw.catchups) ? raw.catchups : {},
+    checkinWarned: isPlainObject(raw.checkinWarned) ? raw.checkinWarned : {},
+    splits: storedSplitPlans(raw.splits, file),
   };
+}
+
+const SEGMENT_STATUSES = ["planned", "started", "skipped", "cancelled"];
+
+// planner.json 中的分段计划（可能被手工改坏）：日期或段无效的整份丢弃，时间或分钟数无效的段丢弃
+function storedSplitPlans(raw, file) {
+  if (!isPlainObject(raw)) {
+    return {};
+  }
+  const plans = {};
+  let dropped = 0;
+  for (const [accountId, plan] of Object.entries(raw)) {
+    if (!isPlainObject(plan) || typeof plan.date !== "string" || !Array.isArray(plan.segments)) {
+      dropped += 1;
+      continue;
+    }
+    const segments = plan.segments.filter(
+      (segment) =>
+        isPlainObject(segment) &&
+        typeof segment.at === "string" &&
+        !Number.isNaN(Date.parse(segment.at)) &&
+        typeof segment.time === "string" &&
+        Number.isInteger(segment.minutes) &&
+        segment.minutes > 0 &&
+        SEGMENT_STATUSES.includes(segment.status)
+    );
+    dropped += plan.segments.length - segments.length;
+    plans[accountId] = { ...plan, segments };
+  }
+  if (dropped > 0) {
+    console.warn(`${file} 中有 ${dropped} 个分段计划或分段格式无效，已丢弃`);
+  }
+  return plans;
 }
 
 // 待办中的分钟数交给运行队列：null 与旧版本写入的 0 都表示按配置的时长
@@ -137,6 +183,13 @@ async function sendFailureNotice(config, body) {
   await notifier.flush();
 }
 
+// 晚间断签预警；url 为面板中账号页面的地址（配置了 PANEL_PUBLIC_URL 时）
+async function sendCheckinWarning(config, body, url = "") {
+  const notifier = createNotifier(config);
+  notifier.event("checkinWarning", body, url ? { url, actions: [{ action: "view", label: "打开面板", url, clear: true }] } : {});
+  await notifier.flush();
+}
+
 function createPlanner({
   dataDir,
   store,
@@ -148,6 +201,8 @@ function createPlanner({
   tickMs = TICK_MS,
   retryDelaysMs = RETRY_DELAYS_MS,
   notify = sendFailureNotice,
+  warn = sendCheckinWarning,
+  publicUrl = "",
 }) {
   const panelDataDir = path.resolve(dataDir);
   const file = path.join(panelDataDir, "planner.json");
@@ -171,6 +226,7 @@ function createPlanner({
 
   const settings = () => store.get().settings;
   const graceMs = () => settings().catchupGraceMinutes * 60000;
+  const todayOf = () => dateInZone(new Date(clock.now()), settings().timezone);
   const findAccount = (data, id) => data.accounts.find((account) => account.id === id) || null;
 
   function addPending(item) {
@@ -233,6 +289,9 @@ function createPlanner({
   // 运行队列每次运行结束后调用
   // config 为这次运行实际使用的配置；retriesLeft 为启动时下发给子进程的剩余重试次数（还有时子进程出错不发通知）
   function handleFinished(run, { config = null, retriesLeft = 0 } = {}) {
+    if (run.status === "success") {
+      loginSucceeded(run);
+    }
     if (run.mode !== "read") {
       return;
     }
@@ -278,8 +337,8 @@ function createPlanner({
     const attempt = run.attempt || 1;
     const left = retriesLeftFor(run.trigger, attempt, data.settings.retryCount);
     if (run.errorKind === "login-timeout" && AUTO_TRIGGERS.includes(run.trigger)) {
-      // 需要人扫码：当天不再补跑
-      blockCatchups(run.accountId);
+      // 需要人扫码：重新登录之前不补跑
+      waitForLogin(run);
     }
     const minutes = remainingMinutes(run);
     if (RETRYABLE_ERROR_KINDS.includes(run.errorKind) && left > 0 && minutes === 0) {
@@ -310,14 +369,82 @@ function createPlanner({
   // ---------- 每日目标 ----------
 
   function blockCatchups(accountId) {
-    const today = dateInZone(new Date(clock.now()), settings().timezone);
+    const today = todayOf();
     state.catchups[accountId] = { ...catchupsOf(accountId, today), blocked: true };
     save();
   }
 
   function catchupsOf(accountId, today) {
     const record = state.catchups[accountId];
-    return record && record.date === today ? record : { date: today, count: 0, blocked: false };
+    return isPlainObject(record) && record.date === today ? record : { date: today, count: 0, blocked: false };
+  }
+
+  // 自动运行因扫码超时失败：记下要补读的运行，等重新登录。同一天再次超时时以最近的一次为准
+  function waitForLogin(run) {
+    const today = todayOf();
+    state.catchups[run.accountId] = {
+      ...catchupsOf(run.accountId, today),
+      loginWait: {
+        runId: run.id,
+        originRunId: run.originRunId || run.id,
+        attempt: run.attempt || 1,
+        minutes: remainingMinutes(run),
+      },
+    };
+    save();
+  }
+
+  // 任何一次运行成功都说明登录有效：解除当天的等待。成功的是「仅登录」时接着补读；
+  // 成功的是阅读时不另外补读，结束后照常检查每日目标
+  function loginSucceeded(run) {
+    const today = todayOf();
+    const { loginWait, ...record } = catchupsOf(run.accountId, today);
+    if (!isPlainObject(loginWait)) {
+      return;
+    }
+    state.catchups[run.accountId] = record;
+    save();
+    console.info(`账号 ${run.accountId} 已重新登录，解除今天的补跑等待`);
+    if (run.mode !== "login" || closing) {
+      return;
+    }
+    const data = store.get();
+    const account = findAccount(data, run.accountId);
+    if (!account || !account.enabled) {
+      return;
+    }
+    const { goal } = account;
+    if (goal && goal.enabled && clock.now() >= zonedTime(today, goal.checkAt, data.settings.timezone)) {
+      // 已过目标检查时间：按每日目标补差额（计入每天的补跑次数）；面板刚启动时由恢复完成后的第一次检查补
+      if (ready) {
+        checkGoal(run.accountId);
+      }
+      return;
+    }
+    if (loginWait.minutes === 0) {
+      return;
+    }
+    const attempt = Number.isInteger(loginWait.attempt) && loginWait.attempt > 0 ? loginWait.attempt : 1;
+    const originRunId = typeof loginWait.originRunId === "string" ? loginWait.originRunId : loginWait.runId;
+    if (!ready) {
+      // 面板刚启动、恢复还没完成：记成立即到期的重试待办，恢复完成后的第一次检查就会执行
+      addPending({
+        kind: "retry",
+        accountId: run.accountId,
+        failedRunId: loginWait.runId,
+        originRunId,
+        attempt: attempt + 1,
+        minutes: Number.isInteger(loginWait.minutes) ? loginWait.minutes : null,
+        dueAt: formatTime(clock.now()),
+      });
+      console.info(`扫码登录后补读：面板启动恢复完成后执行（账号 ${run.accountId}，最初运行 ${originRunId}）`);
+      return;
+    }
+    enqueue(
+      run.accountId,
+      { trigger: "retry", minutes: minutesOption(loginWait.minutes), attempt: attempt + 1, originRunId },
+      `扫码登录后补读（最初运行 ${originRunId}${loginWait.minutes > 0 ? `，补读 ${loginWait.minutes} 分钟` : ""}）`
+    );
   }
 
   function checkGoal(accountId) {
@@ -337,7 +464,7 @@ function createPlanner({
       return;
     }
     const record = catchupsOf(accountId, today);
-    if (record.blocked || record.count >= MAX_CATCHUPS_PER_DAY) {
+    if (record.blocked || record.loginWait || record.count >= MAX_CATCHUPS_PER_DAY) {
       return;
     }
     const window = Math.floor((zonedTime(today, DAY_END_TIME, timezone) - now) / 60000);
@@ -360,6 +487,195 @@ function createPlanner({
       state.catchups[accountId] = { ...record, count: record.count + 1 };
       save();
     }
+  }
+
+  // ---------- 分段阅读 ----------
+
+  const splitKey = (split) => JSON.stringify([split.minutes, split.from, split.to, split.minSegment, split.maxSegment]);
+  const activeSplit = (account) => (account && account.enabled && account.split && account.split.enabled ? account.split : null);
+
+  // 今天的分段计划（不是今天的或格式不对的当作没有）
+  function splitPlanOf(accountId, today) {
+    const plan = state.splits[accountId];
+    return isPlainObject(plan) && plan.date === today && Array.isArray(plan.segments) ? plan : null;
+  }
+
+  // 账号设了分段阅读而今天还没有计划（或设置变了）时排出今天的各段：从现在（不早于时段开始）到时段结束，
+  // 读今天还差的分钟数。没有设置或停用时删掉今天的计划
+  function ensureSplitPlan(account, today, timezone, now) {
+    const split = activeSplit(account);
+    const plan = splitPlanOf(account.id, today);
+    if (!split) {
+      if (state.splits[account.id]) {
+        delete state.splits[account.id];
+        save();
+      }
+      return null;
+    }
+    const key = splitKey(split);
+    if (plan && plan.key === key) {
+      return plan;
+    }
+    const read = todayStats(panelDataDir, account.id, { timezone, now: new Date(now) }).minutes;
+    // 现在是今天的第几分钟（墙上时间），下一分钟起才排
+    const wallMinute = Math.floor((((now + zoneOffsetMs(now, timezone)) % 86400000) + 86400000) % 86400000 / 60000);
+    const segments = planSegments({
+      total: split.minutes - read,
+      start: Math.max(minuteOf(split.from), wallMinute + 1),
+      end: minuteOf(split.to),
+      minSegment: split.minSegment,
+      maxSegment: split.maxSegment,
+      random,
+    }).map(({ time, minutes }) => ({ at: formatTime(zonedTime(today, time, timezone)), time, minutes, status: "planned" }));
+    // 设置变了重新排时，已经开始、跳过或取消的段留作记录
+    const kept = plan ? plan.segments.filter((segment) => segment.status !== "planned") : [];
+    state.splits[account.id] = { date: today, key, segments: [...kept, ...segments] };
+    save();
+    const text = segments.map((segment) => `${segment.time} ${segment.minutes} 分钟`).join("、");
+    console.info(
+      segments.length > 0
+        ? `分段阅读：账号 ${account.id} 今天（${today}）排了 ${segments.length} 段：${text}`
+        : `分段阅读：账号 ${account.id} 今天（${today}）已读 ${read} 分钟或时段已过，不再排`
+    );
+    return state.splits[account.id];
+  }
+
+  function runSplit(accountId) {
+    const data = store.get();
+    const account = findAccount(data, accountId);
+    const { timezone } = data.settings;
+    const now = clock.now();
+    const today = dateInZone(new Date(now), timezone);
+    const plan = ensureSplitPlan(account || { id: accountId }, today, timezone, now);
+    if (!plan) {
+      return;
+    }
+    const planned = plan.segments.filter((segment) => segment.status === "planned");
+    if (planned.length === 0) {
+      return;
+    }
+    const split = activeSplit(account);
+    const read = todayStats(panelDataDir, accountId, { timezone, now: new Date(now) }).minutes;
+    if (read >= split.minutes) {
+      for (const segment of planned) {
+        segment.status = "cancelled";
+      }
+      save();
+      console.info(`分段阅读：账号 ${accountId} 今天已读 ${read} 分钟，达到 ${split.minutes} 分钟，取消剩下的 ${planned.length} 段`);
+      return;
+    }
+    const [segment] = planned;
+    const dueAt = Date.parse(segment.at);
+    if (dueAt > now) {
+      return;
+    }
+    if (now - dueAt >= BUSY_GIVE_UP_MS) {
+      segment.status = "skipped";
+      save();
+      console.info(`分段阅读：账号 ${accountId} 原定 ${segment.time} 的一段已晚了 ${minutesBetween(dueAt, now)} 分钟，跳过`);
+      return;
+    }
+    // 正在运行、排队或还有待办（例如上一段的重试）：等它们结束，下一次检查再试
+    if (runner.isActive(accountId) || state.pending.some((item) => item.accountId === accountId)) {
+      return;
+    }
+    const minutes = Math.min(segment.minutes, split.minutes - read);
+    const run = enqueue(
+      accountId,
+      { trigger: "split", minutes, delayedMinutes: minutesBetween(dueAt, now) },
+      `分段阅读（原定 ${segment.time}，读 ${minutes} 分钟，今天已读 ${read}/${split.minutes} 分钟）`
+    );
+    segment.status = run ? "started" : "skipped";
+    if (run) {
+      segment.runId = run.id;
+    }
+    save();
+  }
+
+  // ---------- 晚间断签预警 ----------
+
+  // 今天还会自动进行的运行：启用的调度规则今天还会触发，或者每日目标的检查时间还没到（且今天还能补跑）
+  // 今天已读够每日目标时不会再补跑，不算
+  function moreRunsToday(account, today, timezone, now, minutes) {
+    const plan = activeSplit(account) ? splitPlanOf(account.id, today) : null;
+    if (plan && plan.segments.some((segment) => segment.status === "planned")) {
+      return true;
+    }
+    const later = (account.schedules || []).some(
+      (rule) =>
+        rule.enabled &&
+        nextRuns(rule, { timezone, from: new Date(now), count: 1 }).some((time) => dateInZone(new Date(time), timezone) === today)
+    );
+    if (later) {
+      return true;
+    }
+    const { goal } = account;
+    if (!goal || !goal.enabled || minutes >= goal.minutes || now >= zonedTime(today, goal.checkAt, timezone)) {
+      return false;
+    }
+    const record = catchupsOf(account.id, today);
+    return !record.blocked && !record.loginWait && record.count < MAX_CATCHUPS_PER_DAY;
+  }
+
+  function checkinWarningText(account, read, today) {
+    const lines = [`今天只读了 ${read} 分钟，还没打卡（每天至少 ${CHECK_IN_MINUTES} 分钟），今天也没有安排其他运行。`];
+    const record = catchupsOf(account.id, today);
+    if (record.loginWait) {
+      lines.push("自动运行等待扫码超时：在面板中扫码登录（「仅登录」即可）后会自动补读。");
+    } else if (record.blocked) {
+      lines.push("今天手动停止过自动运行，不会再补跑，需要的话请在面板中手动运行。");
+    } else {
+      lines.push("需要的话请在面板中手动运行。");
+    }
+    return lines.join("\n");
+  }
+
+  function expectsDailyRuns(account) {
+    return (
+      (account.schedules || []).some((rule) => rule.enabled) || Boolean(account.goal && account.goal.enabled) || Boolean(activeSplit(account))
+    );
+  }
+
+  function checkCheckin(accountId) {
+    const data = store.get();
+    const account = findAccount(data, accountId);
+    if (!account || !account.enabled) {
+      return;
+    }
+    const { timezone } = data.settings;
+    const now = clock.now();
+    const today = dateInZone(new Date(now), timezone);
+    if (state.checkinWarned[accountId] === today) {
+      return;
+    }
+    let config;
+    try {
+      config = resolveAccountConfig(data, account, panelDataDir);
+    } catch (_) {
+      return;
+    }
+    // 只提醒“每天应该打卡”的账号：有启用的调度规则、每日目标或分段阅读；只手动运行的账号不提醒
+    if (!expectsDailyRuns(account)) {
+      return;
+    }
+    // 时间格式不对（手工改过 panel.json）时不提醒；格式与配置项的校验共用一个正则
+    const warnAt = String(config.checkinWarningAt).trim();
+    if (!config.notifyOnCheckinWarning || !WARN_AT_PATTERN.test(warnAt) || now < zonedTime(today, warnAt, timezone)) {
+      return;
+    }
+    if (runner.isActive(accountId) || state.pending.some((item) => item.accountId === accountId)) {
+      return;
+    }
+    const { minutes, checkedIn } = todayStats(panelDataDir, accountId, { timezone, now: new Date(now) });
+    if (checkedIn || moreRunsToday(account, today, timezone, now, minutes)) {
+      return;
+    }
+    // 先记下再发送：发送失败也不在下一分钟重复
+    state.checkinWarned[accountId] = today;
+    save();
+    console.info(`晚间断签预警：账号 ${accountId} 今天只读了 ${minutes} 分钟`);
+    const url = publicUrl ? `${publicUrl}#/accounts/${accountId}/live` : "";
+    warn(config, checkinWarningText(account, minutes, today), url).catch((e) => console.warn("发送断签预警出错:", e.message));
   }
 
   // ---------- 待办 ----------
@@ -416,7 +732,15 @@ function createPlanner({
       }
     }
     for (const account of store.get().accounts) {
+      runSplit(account.id);
       checkGoal(account.id);
+      checkCheckin(account.id);
+    }
+    // 删除了的账号不再保留分段计划
+    for (const accountId of Object.keys(state.splits)) {
+      if (!findAccount(store.get(), accountId)) {
+        delete state.splits[accountId];
+      }
     }
     state.lastCheckAt = formatTime(now);
     save();
@@ -560,8 +884,25 @@ function createPlanner({
         .filter((item) => item.accountId === accountId && item.kind !== "resume")
         .map(({ kind, dueAt, attempt, minutes, scheduleId }) => ({ kind, dueAt, attempt, minutes, scheduleId }))
         .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-      const { count, blocked } = catchupsOf(accountId, today);
-      return { pending, catchups: { count, max: MAX_CATCHUPS_PER_DAY, blocked } };
+      const { count, blocked, loginWait } = catchupsOf(accountId, today);
+      const plan = splitPlanOf(accountId, today);
+      return {
+        pending,
+        catchups: { count, max: MAX_CATCHUPS_PER_DAY, blocked: Boolean(blocked), waitingLogin: Boolean(loginWait) },
+        split: plan ? { date: plan.date, segments: plan.segments.map(({ at, minutes, status }) => ({ at, minutes, status })) } : null,
+      };
+    },
+
+    // 分段阅读的设置变了：下一次检查时按新设置重新排今天剩下的段（已经开始的段不受影响）
+    refreshSplit(accountId) {
+      const plan = state.splits[accountId];
+      if (plan) {
+        plan.key = "";
+        save();
+      }
+      if (ready && !closing) {
+        runSplit(accountId);
+      }
     },
 
     // 面板开始停止：不再安排新的重试与补跑，被中断的运行仍会记下
