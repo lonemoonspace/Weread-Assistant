@@ -20,7 +20,8 @@ CI 见 `.github/workflows/ci.yml`，镜像发布见 `.github/workflows/release.y
 | tag 与版本不一致 | `package.json` 版本为 `0.1.0` 时推送 `v0.2.0` | 失败并提示应为 `v0.1.0`，不构建、不推送 |
 | 其他分支手动运行 | 在非 `main` 分支上手动运行“发布镜像” | 只发布 `dev`（版本标签为 `<版本>-dev`），不创建 tag 与 Release；用于验证发布流程 |
 | 每周重建：没有更新 | 已发布的 `latest` 中没有可升级的系统包，Node.js 版本与基础镜像一致 | 摘要中列出 Chromium 与 Node.js 版本、“软件包都是最新的”，不重建；照常用 Trivy 扫描 `latest` |
-| 每周重建：有更新或强制 | 有可升级的系统包，或手动运行时选择“没有更新时也重建” | 检出最近一个正式版本的 tag，按发布流程构建、检查两个架构，推送该版本号与 `latest`；`latest` 已指向更新的版本时不改动 `latest` |
+| 每周重建：定时运行有更新 | 定时触发，有可升级的系统包或 Node.js 版本不一致 | 摘要中列出可升级的软件包与“定时运行不自动重建”，不重建、不改动任何标签；照常用 Trivy 扫描 `latest` |
+| 每周重建：手动运行有更新或强制 | 手动运行，有可升级的系统包，或选择“没有更新时也重建” | 检出最近一个正式版本的 tag，按发布流程构建、检查两个架构，推送该版本号与 `latest`；`latest` 已指向更新的版本时不改动 `latest` |
 | 漏洞扫描 | Trivy 发现有修复版本的高危或严重漏洞 | 摘要中列出，创建 issue“镜像中有可修复的高危漏洞”，已有时追加评论；不阻断 |
 | 新的 Alpine | Docker Hub 上出现下一个 Alpine 稳定版的 Node.js 镜像 | 创建 issue“升级基础镜像到 …”，已有时不重复创建 |
 | Dependabot | 每月 | npm、GitHub Actions、Dockerfile 基础镜像、`ci/selenium.Dockerfile` 的更新各合并为一个 Pull Request（npm 只合并次要版本与补丁）；不提 Node.js 镜像的主版本升级（如 `node:24-alpine` → `node:25-alpine`） |
