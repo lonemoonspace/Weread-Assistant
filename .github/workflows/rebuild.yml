@@ -111,7 +111,7 @@ jobs:
           echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
           echo "重建：$rebuild" >> "$GITHUB_STEP_SUMMARY"
 
-      # 基础镜像标签形如 node:24-alpine3.24；Docker Hub 上出现 node:24-alpine3.25 时提醒升级
+      # 基础镜像标签形如 node:24-alpine3.25；Docker Hub 上出现 node:24-alpine3.26 时提醒升级
       - name: 检查下一个 Alpine 稳定版的 Node.js 镜像
         env:
           GH_TOKEN: ${{ github.token }}
