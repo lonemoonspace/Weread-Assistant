@@ -1969,6 +1969,15 @@ table.history td {
     display: none;
   }
 
+  /* 封面网格中“已没有笔记”单独一行，不随时间与作者隐藏 */
+  .book-removed {
+    display: block;
+  }
+
+  .book-removed .book-sep {
+    display: none;
+  }
+
   .library .library-chapters {
     display: none;
   }
