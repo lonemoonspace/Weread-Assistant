@@ -603,7 +603,7 @@ data/
 
 ### API 令牌与 api/v1
 
-给脚本、快捷指令、Home Assistant 与 AI 助手用的长期凭据，在“设置 → API 令牌”中新建：
+给脚本、快捷指令、Home Assistant 与 AI 助手用的长期凭据，在“设置 › 登录与安全 › API 令牌”中新建：
 
 | 权限（scope） | 可以做的事 |
 | --- | --- |
