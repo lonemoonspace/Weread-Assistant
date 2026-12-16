@@ -4,7 +4,16 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { ProfileInUseError, dirSize, lastVersionMajor, prepareProfile, resetProfile, restoreProfile } = require("../../src/reader/profile");
+const {
+  ProfileInUseError,
+  dirSize,
+  lastVersionMajor,
+  pinnedBrowserMajor,
+  prepareProfile,
+  resetProfile,
+  restoreProfile,
+} = require("../../src/reader/profile");
+const { userAgentOf, userAgentOverride } = require("../../src/reader/browser");
 
 function quietly(fn) {
   const saved = { info: console.info, warn: console.warn };
@@ -137,5 +146,41 @@ describe("prepareProfile", () => {
     quietly(() => restoreProfile(profile));
     assert.deepEqual(fs.readdirSync(profile), ["Cookies"]);
     assert.equal(fs.existsSync(`${profile}.broken`), false);
+  });
+});
+
+describe("pinnedBrowserMajor", () => {
+  it("第一次取资料目录中上次运行的版本并记下，之后不随浏览器升级改变", () => {
+    const dir = dataDir();
+    fs.mkdirSync(path.join(dir, "profile"));
+    fs.writeFileSync(path.join(dir, "profile", "Last Version"), "158.0.8127.36");
+    const first = quietly(() => pinnedBrowserMajor(dir, 160));
+    assert.equal(first.result, 158);
+    assert.match(first.logs.join("\n"), /浏览器标识固定为 Chromium 158/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "browser.json"), "utf8")), { uaMajor: 158 });
+    assert.equal(fs.statSync(path.join(dir, "browser.json")).mode & 0o777, 0o600);
+    fs.writeFileSync(path.join(dir, "profile", "Last Version"), "160.0.1.2");
+    assert.equal(pinnedBrowserMajor(dir, 162), 158);
+  });
+
+  it("没有资料目录时取当前版本；文件损坏时重新记录；读不到版本时为 0 且不写文件", () => {
+    const dir = dataDir();
+    assert.equal(quietly(() => pinnedBrowserMajor(dir, 160)).result, 160);
+    fs.writeFileSync(path.join(dir, "browser.json"), "{bad");
+    assert.equal(quietly(() => pinnedBrowserMajor(dir, 161)).result, 161);
+    const empty = dataDir();
+    assert.equal(pinnedBrowserMajor(empty, 0), 0);
+    assert.equal(fs.existsSync(path.join(empty, "browser.json")), false);
+  });
+});
+
+describe("浏览器标识", () => {
+  it("UA 与 Client Hints 报告同一个主版本，不带 HeadlessChrome", () => {
+    assert.equal(userAgentOf(158), "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36");
+    const override = userAgentOverride(158);
+    assert.equal(override.userAgent, userAgentOf(158));
+    assert.deepEqual(override.userAgentMetadata.brands.map((item) => `${item.brand}/${item.version}`), ["Chromium/158", "Not.A/Brand/24"]);
+    assert.equal(override.userAgentMetadata.fullVersionList[0].version, "158.0.0.0");
+    assert.equal(override.userAgentMetadata.platform, "Linux");
   });
 });

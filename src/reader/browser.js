@@ -8,7 +8,7 @@ const {
   normalizeSeleniumUrl,
 } = require("../shared/selenium");
 const { browserPath, checkLocalBrowser, chromedriverPath, majorVersion } = require("../shared/local-browser");
-const { DISK_CACHE_BYTES, prepareProfile, resetProfile, restoreProfile } = require("./profile");
+const { DISK_CACHE_BYTES, pinnedBrowserMajor, prepareProfile, resetProfile, restoreProfile } = require("./profile");
 
 // chromedriver 开始监听端口的时限。selenium-webdriver 默认 30 秒，这里写明：树莓派负载高时启动较慢
 const LOCAL_DRIVER_START_TIMEOUT_MS = 30000;
@@ -50,26 +50,54 @@ async function collectDiagnostics(config, reason, { browserStatus = null } = {})
   }
 }
 
+// 浏览器标识：UA 与 Client Hints（Sec-CH-UA、navigator.userAgentData）都报告同一个主版本，品牌与有界面的 Chromium 相同
+// （无界面模式默认带 HeadlessChrome）。Chrome 精简后的 UA 在 Linux 上不区分架构，arm64 上也是 "X11; Linux x86_64"
+function userAgentOf(major) {
+  return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+function userAgentOverride(major) {
+  return {
+    userAgent: userAgentOf(major),
+    userAgentMetadata: {
+      brands: [
+        { brand: "Chromium", version: String(major) },
+        { brand: "Not.A/Brand", version: "24" },
+      ],
+      fullVersionList: [
+        { brand: "Chromium", version: `${major}.0.0.0` },
+        { brand: "Not.A/Brand", version: "24.0.0.0" },
+      ],
+      platform: "Linux",
+      platformVersion: "",
+      architecture: "x86",
+      model: "",
+      mobile: false,
+      bitness: "64",
+    },
+  };
+}
+
 // 在本机启动 chromedriver 并以无界面模式运行 Chromium；关闭浏览器时一并结束 chromedriver。
 // status 为连接前 checkLocalBrowser 的结果：找不到、无法运行或版本不一致时直接报错，不启动。
-// profileDataDir 不为空时使用该账号数据目录下的浏览器资料目录（见 profile.js）：用它启动失败时重置后再试一次
-async function createLocalDriver(capabilities, makeOptions, status, profileDataDir) {
+// profileDataDir 不为空时使用该账号数据目录下的浏览器资料目录（见 profile.js）：用它启动失败时重置后再试一次。
+// accountDataDir 不为空时浏览器标识的版本按账号固定（见 profile.js 的 pinnedBrowserMajor）
+async function createLocalDriver(capabilities, makeOptions, status, profileDataDir, accountDataDir = "") {
   if (!status.ready) {
     throw new Error(
       `内置浏览器不可用：${status.error}。请使用 Docker 镜像部署；不使用镜像时安装 Chromium 与同一版本的 chromedriver，或在设置中填写 Selenium 地址`
     );
   }
   const major = majorVersion(status.message);
+  // 在 prepareProfile 之前读取：资料目录中记录的还是上次运行的浏览器版本
+  const uaMajor = (accountDataDir && pinnedBrowserMajor(accountDataDir, major)) || major;
   const localOptions = (profile) => {
     const options = makeOptions();
     options.setChromeBinaryPath(browserPath());
     options.addArguments("--headless=new");
-    // 无界面模式的 UA 带有 HeadlessChrome，改为与有界面时相同。Chrome 精简后的 UA 在 Linux 上
-    // 不区分架构，arm64 上也是 "X11; Linux x86_64"
-    if (major) {
-      options.addArguments(
-        `--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
-      );
+    // 无界面模式的 UA 带有 HeadlessChrome，改为与有界面时相同；Client Hints 在启动后用 CDP 设置（pinUserAgent）
+    if (uaMajor) {
+      options.addArguments(`--user-agent=${userAgentOf(uaMajor)}`);
     }
     if (profile) {
       options.addArguments(`--user-data-dir=${profile}`, `--disk-cache-size=${DISK_CACHE_BYTES}`);
@@ -80,6 +108,7 @@ async function createLocalDriver(capabilities, makeOptions, status, profileDataD
   try {
     const driver = await startLocalDriver(capabilities, localOptions(profile));
     driver.usesProfile = Boolean(profile);
+    await pinUserAgent(driver, uaMajor);
     return driver;
   } catch (e) {
     // chromedriver 本身没能启动与资料目录无关，不重置
@@ -91,12 +120,26 @@ async function createLocalDriver(capabilities, makeOptions, status, profileDataD
     try {
       const driver = await startLocalDriver(capabilities, localOptions(profile));
       driver.usesProfile = true;
+      await pinUserAgent(driver, uaMajor);
       return driver;
     } catch (retryError) {
       // 换成空的资料目录也启动不了：问题不在资料目录，换回原来的，保留登录状态
       restoreProfile(profile);
       throw retryError;
     }
+  }
+}
+
+// --user-agent 只改 UA，Sec-CH-UA 与 navigator.userAgentData 仍是真实版本并带 HeadlessChrome：用 CDP 一并改写。
+// 只作用于当前标签页（阅读流程只用一个）。失败时只记录，不影响阅读
+async function pinUserAgent(driver, major) {
+  if (!major) {
+    return;
+  }
+  try {
+    await driver.sendDevToolsCommand("Emulation.setUserAgentOverride", userAgentOverride(major));
+  } catch (e) {
+    console.warn("设置浏览器标识（Client Hints）失败:", e.message);
   }
 }
 
@@ -177,7 +220,7 @@ async function createDriver(config, { browserStatus = null } = {}) {
   // 连接远程 Selenium 时资料目录在那台机器上，面板管不到，仍然每次注入 cookies
   const driver = config.seleniumUrl
     ? await connectRemoteDriver(config, capabilities, baseOptions())
-    : await createLocalDriver(capabilities, baseOptions, status, config.persistProfile ? config.dataDir : "");
+    : await createLocalDriver(capabilities, baseOptions, status, config.persistProfile ? config.dataDir : "", config.dataDir || "");
 
   // 连接后的设置失败时关闭浏览器，避免留下会话（内置浏览器时还有 chromedriver 与浏览器进程）
   try {
@@ -209,4 +252,6 @@ async function createDriver(config, { browserStatus = null } = {}) {
 module.exports = {
   collectDiagnostics,
   createDriver,
+  userAgentOf,
+  userAgentOverride,
 };

@@ -4,7 +4,7 @@
 # - 手动运行且有更新（或选择强制重建）时，检出最近一个正式版本的 tag（不是 main），用相同的源码重新构建两个架构，
 #   检查通过后覆盖推送该版本号标签与 latest。源码不变，只是系统包更新；期间已经发布了更新的版本时不改动 latest
 # - 用 Trivy 扫描 latest 镜像，结果写进工作流摘要；有修复版本可用的高危或严重漏洞时创建或更新一个 issue（只报告，不阻断）
-# - 下一个 Alpine 稳定版对应的 Node.js 镜像标签出现时开 issue 提醒升级基础镜像（Alpine 只在最新的稳定分支更新 Chromium）
+# Alpine 版本不追新（见 Dockerfile 的说明），这里不再提醒升级基础镜像
 # 手动触发时可以选择强制重建
 name: 每周重建
 
@@ -38,7 +38,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: write
     outputs:
       rebuild: ${{ steps.compare.outputs.rebuild }}
       tag: ${{ steps.release.outputs.tag }}
@@ -110,37 +109,6 @@ jobs:
           fi
           echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
           echo "重建：$rebuild" >> "$GITHUB_STEP_SUMMARY"
-
-      # 基础镜像标签形如 node:24-alpine3.25；Docker Hub 上出现 node:24-alpine3.26 时提醒升级
-      - name: 检查下一个 Alpine 稳定版的 Node.js 镜像
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          base="$(sed -n 's/^FROM //p' Dockerfile | head -n 1)"
-          prefix="${base%alpine*}alpine"
-          minor="${base##*alpine}"
-          case "$minor" in
-            [0-9]*.[0-9]*) ;;
-            *) echo "::warning::无法从 $base 解析 Alpine 版本"; exit 0 ;;
-          esac
-          next="${minor%%.*}.$(( ${minor##*.} + 1 ))"
-          candidate="${prefix}${next}"
-          name="${candidate#*:}"
-          status="$(curl -s -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/library/node/tags/$name")"
-          if [ "$status" != "200" ]; then
-            echo "还没有 \`$candidate\`" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          title="升级基础镜像到 $candidate"
-          if [ -n "$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')" ]; then
-            echo "已有 issue：$title" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # shellcheck disable=SC2016 # 反引号是 Markdown 的代码标记
-          body="$(printf 'Docker Hub 上已经有 `%s`。Alpine 只在最新的稳定分支更新 Chromium，建议把 Dockerfile 的 `FROM %s` 改为 `FROM %s`，同时更新 .github/dependabot.yml 中的说明。\n\n（由每周重建工作流自动创建）' "$candidate" "$base" "$candidate")"
-          gh issue create --title "$title" --body "$body"
-          echo "已创建 issue：$title" >> "$GITHUB_STEP_SUMMARY"
 
   rebuild:
     name: 重建

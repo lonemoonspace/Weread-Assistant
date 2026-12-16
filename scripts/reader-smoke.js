@@ -445,12 +445,28 @@ async function main() {
         }
       };
       const storageVisits = () => mock.events(name).filter((event) => event.type === "storage").map((event) => Number(event.visits));
+      // 最近一次打开首页时的浏览器标识：UA 与 Client Hints 是固定的版本，不带 HeadlessChrome
+      const assertIdentity = (major) => {
+        const home = mock.events(name).filter((event) => event.type === "home").pop();
+        assert.ok(home.userAgent.includes(`Chrome/${major}.0.0.0 `), `UA 应为 Chrome/${major}：${home.userAgent}`);
+        assert.doesNotMatch(home.userAgent, /Headless/);
+        if (home.secChUa) {
+          assert.match(home.secChUa, new RegExp(`"Chromium";v="${major}"`), `Sec-CH-UA 应为 ${major}：${home.secChUa}`);
+          assert.doesNotMatch(home.secChUa, /Headless/);
+        }
+      };
 
       // 第 1 次：扫码登录，新建资料目录（0700），浏览器写入 Last Version
       const first = await runLogin();
       assert.match(first, /新建浏览器资料目录/);
       assert.strictEqual(fs.statSync(profile).mode & 0o777, 0o700);
       assert.ok(fs.existsSync(path.join(profile, "Last Version")), "浏览器应在资料目录中写入 Last Version");
+      // 浏览器标识的版本按账号记下（第一次运行时取当前版本）
+      const pinned = JSON.parse(fs.readFileSync(path.join(dataDir, "browser.json"), "utf8")).uaMajor;
+      assert.match(first, new RegExp(`浏览器标识固定为 Chromium ${pinned}`));
+      assertIdentity(pinned);
+      // 之后按记下的版本报告，不随浏览器的版本改变
+      fs.writeFileSync(path.join(dataDir, "browser.json"), JSON.stringify({ uaMajor: 100 }));
 
       // 第 2 次：残留的锁文件不影响启动；删掉 cookies.json 后仍是登录状态（来自资料目录），本地存储保留
       fs.symlinkSync("other-host-99999", path.join(profile, "SingletonLock"));
@@ -460,6 +476,7 @@ async function main() {
       assert.doesNotMatch(second, /正在查找二维码登录元素/, "第 2 次不应打开登录弹窗");
       assert.ok(storageVisits().some((visits) => visits >= 1), `第 2 次应读到第 1 次写入的本地存储：${storageVisits().join(",")}`);
       assert.ok(fs.existsSync(path.join(dataDir, "cookies.json")), "登录后仍导出 cookies.json 作为备份");
+      assertIdentity(100);
 
       // 第 3 次：资料由更高版本的浏览器写入时先重置，登录状态从 cookies.json 恢复
       fs.writeFileSync(path.join(profile, "Last Version"), "999.0.0.0");
@@ -468,7 +485,7 @@ async function main() {
       assert.match(third, /Cookies loaded successfully/);
       assert.ok(fs.existsSync(`${profile}.broken`), "重置前的资料目录保留为 profile.broken");
       fs.rmSync(dataDir, { recursive: true, force: true });
-      const title = "浏览器资料目录：第 2 次运行沿用登录状态与本地存储，残留的锁文件不影响启动；版本更高时重置并从 cookies.json 恢复";
+      const title = "浏览器资料目录：第 2 次运行沿用登录状态与本地存储，残留的锁文件不影响启动；版本更高时重置并从 cookies.json 恢复；浏览器标识的版本按账号固定";
       results.push(title);
       console.log(`✅ ${title}（${Math.round((Date.now() - startedAt) / 1000)} 秒）`);
     }
