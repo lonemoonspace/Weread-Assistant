@@ -458,7 +458,8 @@ async function desktop(env, h, driver, results) {
   await h.waitFor(".account-card");
   await h.go("#/accounts/ok-1/notes/100001");
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "旧的笔记地址应跳到书库中的这本书");
-  await h.waitText(".notes-chapter h4", "第一章");
+  await h.waitText(".notes-book-head", "测试之书");
+  await h.waitText(".note-entry .note-text", "第一段划线");
   // 账号菜单切换账号：书库中打开着一本书时回到书单；账号页打开新账号的同一页面；打开账号页时顶栏跟随
   const menuAccount = async (name) =>
     driver.wait(async () => (await (await h.waitFor(".account-menu summary")).getAttribute("aria-label")) === `账号：${name}`, 10000, `顶栏账号应为 ${name}`);
