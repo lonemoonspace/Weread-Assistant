@@ -99,6 +99,36 @@ function lastVersionMajor(dir) {
   }
 }
 
+// 内置浏览器对网站报告的 Chromium 主版本，按账号记在 accounts/<id>/browser.json，之后不随镜像中 Chromium 的升级改变：
+// 浏览器标识中的版本号一变，微信读书可能把它当成新设备、要求重新扫码。第一次记录时取资料目录中上次运行的浏览器版本
+// （Last Version，升级镜像后第一次运行时它还是旧版本），没有时取当前版本。删除这个文件后下次运行按当前版本重新记录。
+// 返回 0 表示不固定（读不到版本）
+const BROWSER_FILE = "browser.json";
+
+function pinnedBrowserMajor(dataDir, browserMajor) {
+  const file = path.join(dataDir, BROWSER_FILE);
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (Number.isSafeInteger(saved.uaMajor) && saved.uaMajor > 0) {
+      return saved.uaMajor;
+    }
+  } catch (_) {
+    // 没有或无法解析：重新记录
+  }
+  const major = lastVersionMajor(profileDir(dataDir)) || browserMajor;
+  if (!major) {
+    return 0;
+  }
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ uaMajor: major }, null, 2)}\n`, { mode: 0o600 });
+    console.info(`浏览器标识固定为 Chromium ${major}（${file}）`);
+  } catch (e) {
+    console.warn("无法记录浏览器标识的版本:", e.message);
+  }
+  return major;
+}
+
 // 资料目录改名为 profile.broken（只留最近一份）后新建空目录
 function resetProfile(dir, reason) {
   const broken = `${dir}.broken`;
@@ -183,6 +213,7 @@ module.exports = {
   ProfileInUseError,
   dirSize,
   lastVersionMajor,
+  pinnedBrowserMajor,
   prepareProfile,
   profileDir,
   resetProfile,

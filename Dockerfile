@@ -1,4 +1,6 @@
-# Alpine 只在最新的稳定分支更新 Chromium：升级 Alpine 版本时一并修改，旧分支中的 Chromium 不再获得安全更新
+# Alpine 版本固定，新的稳定版发布后不跟着升级（用户选定，0.6.1）：每次构建仍装这个分支中最新的 Chromium，
+# 内置浏览器对网站报告的版本按账号固定（src/reader/profile.js 的 pinnedBrowserMajor），升级不会因此掉登录。
+# 注意 Alpine 只在最新的稳定分支更新 Chromium：下一个稳定版发布后这里的 Chromium 不再获得安全更新，需要时再手动升级
 FROM node:24-alpine3.25
 
 LABEL org.opencontainers.image.title="WeReadAssistant" \

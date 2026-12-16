@@ -223,7 +223,14 @@ function startMockWeread() {
     };
 
     if (rest === "") {
-      events.get(name).push({ type: "home", acceptLanguage: req.headers["accept-language"] || "", at: Date.now() });
+      events.get(name).push({
+        type: "home",
+        acceptLanguage: req.headers["accept-language"] || "",
+        userAgent: req.headers["user-agent"] || "",
+        // Client Hints 只发给安全上下文（127.0.0.1、localhost）；经其他地址访问时为空
+        secChUa: req.headers["sec-ch-ua"] || "",
+        at: Date.now(),
+      });
       const loggedIn = scenario.loggedIn || /(?:^|;\s*)wr_vid=1/.test(req.headers.cookie || "");
       send("text/html; charset=utf-8", homePage(name, scenario, loggedIn));
     } else if (rest === "qr.png") {
