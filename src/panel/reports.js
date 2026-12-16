@@ -96,7 +96,7 @@ function createReportService({ dataDir, store, notes = null, officialOptions = {
     const api = createOfficialApi({ apiKey: config.wereadApiKey, ...officialOptions });
     const report = await fetchWeeklyReport(api, weekStart);
     const weekEnd = addDays(weekStart, 6);
-    const books = notes ? notes.syncedBooks(accountId) : null;
+    const books = notes ? notes.syncedBooks(accountId, { excludeRemoved: true }) : null;
     const newNotes = books ? countNewNotes(books, report.startSeconds) : null;
     const text = renderWeeklyReport(report, { weekLabel: `${monthDay(weekStart)} 至 ${monthDay(weekEnd)}`, newNotes });
     return { weekStart, weekEnd, text, newNotes, current: report.current, previous: report.previous, config };

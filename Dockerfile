@@ -1,5 +1,5 @@
 # Alpine 只在最新的稳定分支更新 Chromium：升级 Alpine 版本时一并修改，旧分支中的 Chromium 不再获得安全更新
-FROM node:24-alpine3.24
+FROM node:24-alpine3.25
 
 LABEL org.opencontainers.image.title="WeReadAssistant" \
       org.opencontainers.image.description="非官方的微信读书自动阅读助手，带 Web 管理面板（与腾讯无关）" \
@@ -10,7 +10,10 @@ LABEL org.opencontainers.image.title="WeReadAssistant" \
 # tini：作为 1 号进程转发信号、回收浏览器退出后留下的进程
 # chromium、chromium-chromedriver：内置浏览器，面板设置中的 Selenium 地址留空时使用；font-wqy-zenhei：中文字体
 # （Alpine 把 Chromium 的界面语言包拆在 chromium-lang 中，这里没有安装，不需要另外删除）
-RUN apk add --no-cache su-exec tini chromium chromium-chromedriver font-wqy-zenhei
+# apk upgrade：基础镜像在 Docker Hub 上的重建会晚于 Alpine 的安全更新（0.6.0 的镜像因此带着已有修复版本的 busybox、OpenSSL，#79），
+# 构建时先把基础镜像中的系统包升级到软件源的最新版本
+RUN apk upgrade --no-cache \
+  && apk add --no-cache su-exec tini chromium chromium-chromedriver font-wqy-zenhei
 
 WORKDIR /app
 COPY package.json package-lock.json ./

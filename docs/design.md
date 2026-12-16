@@ -313,7 +313,7 @@ services:
 | 项目 | 说明 |
 | --- | --- |
 | 依赖安装 | `npm ci --omit=dev`，按 lockfile 安装 |
-| 基础镜像 | `node:24-alpine3.24`，固定 Node 主版本（LTS），不用浮动的 `lts` 标签；Dependabot 不提主版本升级，换到下一个 LTS 时手动修改。Alpine 版本也固定：Chromium 只在 Alpine 最新的稳定分支更新，Alpine 发布新版本后随之升级 |
+| 基础镜像 | `node:24-alpine3.25`，固定 Node 主版本（LTS），不用浮动的 `lts` 标签；Dependabot 不提主版本升级，换到下一个 LTS 时手动修改。Alpine 版本也固定：Chromium 只在 Alpine 最新的稳定分支更新，Alpine 发布新版本后随之升级 |
 | 内置浏览器 | `chromium`、`chromium-chromedriver`（同一版本）与中文字体 `font-wqy-zenhei`；`tini` 作为 1 号进程转发信号、回收浏览器留下的进程 |
 | 启动命令 | `node src/cli.js panel` |
 | 健康检查 | 镜像内 `HEALTHCHECK` 运行 `src/panel/healthcheck.js` 请求面板健康接口；以 `run` 命令运行的容器需关闭健康检查 |
