@@ -29,8 +29,8 @@ const App = {
       )
     );
     const inSettings = computed(() => SETTINGS_ROUTES.includes(route.name));
-    // 设置左侧高亮的分组与账号
-    const settingsSection = computed(() => (route.name === "settings" ? route.params.section : "reading"));
+    // 设置左侧高亮的分组与账号；账号页由 settingsAccount 高亮账号，新建账号页不高亮
+    const settingsSection = computed(() => (route.name === "settings" ? route.params.section : ""));
     const settingsAccount = computed(() => (route.name === "account" ? route.params.id : ""));
     return { state, route, bannerRuns, nameOf, inSettings, settingsSection, settingsAccount };
   },
@@ -76,6 +76,17 @@ watch(
         selectAccount(route.params.id);
       }
       replace(route.params.book ? `#/library/${route.params.book}` : "#/library");
+    }
+  },
+  { immediate: true }
+);
+
+// 账号页（设置中某个账号的实时、历史、配置等）：顶栏与账号菜单中的当前账号跟随页面中的账号
+watch(
+  () => [route.name, route.params.id, state.ready],
+  ([name, id, ready]) => {
+    if (name === "account" && ready && state.accounts.some((item) => item.id === id)) {
+      selectAccount(id);
     }
   },
   { immediate: true }

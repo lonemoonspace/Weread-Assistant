@@ -2408,6 +2408,11 @@ tr.expanded > td {
     padding-bottom: calc(var(--wa-tab-height) + env(safe-area-inset-bottom, 0px));
   }
 
+  /* 提示条显示在底部导航之上，不挡住切换标签 */
+  .notice {
+    bottom: calc(var(--wa-tab-height) + 1rem + env(safe-area-inset-bottom, 0px));
+  }
+
   .app-bar {
     gap: 0.75rem;
   }
