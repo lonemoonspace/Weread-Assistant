@@ -1,6 +1,6 @@
 {
   "name": "weread-assistant",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Unofficial auto-reading assistant for WeRead with a web management panel",
   "main": "src/cli.js",
@@ -32,18 +32,18 @@
     "docker:image:push:dev": "node scripts/docker-image.js push --tag dev"
   },
   "dependencies": {
-    "@simplewebauthn/server": "14.1.0",
-    "croner": "11.0.0",
+    "@simplewebauthn/server": "14.2.0",
+    "croner": "11.1.0",
     "express": "^5.3.0",
     "jsqr": "^1.4.0",
-    "nodemailer": "^10.5.0",
+    "nodemailer": "^10.6.6",
     "pngjs": "^7.0.0",
     "qrcode-terminal": "^0.12.0",
-    "selenium-webdriver": "^4.52.0"
+    "selenium-webdriver": "^4.55.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "eslint": "10.15.0",
-    "globals": "17.14.0"
+    "eslint": "10.17.0",
+    "globals": "17.15.0"
   }
 }

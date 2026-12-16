@@ -80,8 +80,22 @@ export const AppHeader = {
       initial,
       menu,
       choose(id) {
-        selectAccount(id);
         closeMenu();
+        // 账号页显示的是地址中的账号：换到新账号的同一页面，顶栏随账号页切换（main.js）。
+        // 改地址而不是直接切换，有未保存的修改时离开确认取消后两者都不变
+        if (route.name === "account") {
+          if (route.params.id !== id) {
+            location.hash = `#/accounts/${id}/${route.params.tab}`;
+          }
+          return;
+        }
+        // 书库中打开的书属于原来的账号，换账号后回到书单。等地址变化后再切换，避免先按新账号请求这本书
+        if (route.name === "library" && route.params.book && (!account.value || account.value.id !== id)) {
+          window.addEventListener("hashchange", () => selectAccount(id), { once: true });
+          location.hash = "#/library";
+          return;
+        }
+        selectAccount(id);
       },
       theme(value) {
         setTheme(value);
