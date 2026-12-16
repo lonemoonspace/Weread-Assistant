@@ -60,7 +60,35 @@ const NOTE_BOOKS = [
       { reviewId: "r1", content: "我的想法", abstract: "第一段划线", range: "10-20", chapterUid: 1, chapterIdx: 1, createTime: 1762000100, star: -1 },
     ],
   },
+  // 另外两本书比“测试之书”早，按最近笔记排序时在它后面；笔记条数更多，按笔记最多排序时在前面。
+  // “将删除之书”在书库用例中从模拟网关删掉后重新同步，变为“已没有笔记”，在任何排序下都排在最后
+  plainBook("100002", "第二本书", 1762500000, 4),
+  plainBook("100003", "将删除之书", 1761000000, 5),
 ];
+
+// 只有一章、只有划线的书
+function plainBook(bookId, title, sort, count) {
+  return {
+    bookId,
+    title,
+    author: "另一作者",
+    sort,
+    noteCount: count,
+    reviewCount: 0,
+    chapters: [{ chapterUid: 1, chapterIdx: 1, title: "序章" }],
+    bookmarks: Array.from({ length: count }, (_, i) => ({
+      bookmarkId: `${bookId}-${i}`,
+      bookId,
+      chapterUid: 1,
+      markText: `${title}的句子 ${i + 1}`,
+      createTime: sort - 1000 + i,
+      type: 1,
+      range: `${i * 10}-${i * 10 + 5}`,
+      colorStyle: 1,
+    })),
+    reviews: [],
+  };
+}
 
 async function startSeededPanel() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-smoke-data-"));
@@ -430,26 +458,91 @@ async function desktop(env, h, driver, results) {
   await h.go("#/accounts/ok-1/notes");
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library"), 10000, "旧的笔记地址应跳到书库");
   await h.clickButton("立即同步");
-  await h.waitText("table.notes-books", "测试之书");
-  await h.waitText("table.notes-books", "读到 42%");
+  await h.waitText(".book-list", "测试之书");
+  // 宽屏三栏：没有选书时打开第一本
+  await h.waitText(".notes-book-head", "读到 42%");
+  await h.waitText(".library-chapters", "第一章");
   await h.type(await h.waitFor("input[aria-label='搜索笔记']"), "想法");
   await h.waitText(".notes-search mark", "想法");
   await h.waitText(".notes-search", "第一章");
   await h.shot("09a-notes-search");
-  await h.click(await h.waitText("table.notes-books a, .notes-search a", "测试之书"));
-  await h.waitText(".notes-chapter h4", "第一章");
-  await h.waitText(".note-entry blockquote", "第一段划线");
+  await h.click(await h.waitText(".notes-search a", "测试之书"));
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "点搜索结果中的书名应打开这本书");
+  await h.waitText(".notes-chapter h3", "第一章");
+  await h.waitText(".note-entry .note-text", "第一段划线");
   await h.waitText(".note-entry .note-review", "我的想法");
   await h.waitText(".notes-book", "下载 Markdown");
+  // 按章节查看
+  await h.click(await h.waitText(".library-chapters .chapter-item", "第二章"));
+  await h.waitText(".notes-heading", "第二章");
+  await h.waitText(".note-entry .note-text", "第二段划线");
+  assert.strictEqual((await driver.findElements(By.css(".notes-chapter h3"))).length, 0, "只看一章时不重复显示章节标题");
+  // 复制本章：剪贴板中是这一章的标题与划线（替换 writeText 记下写入的文字）
+  await driver.executeScript("window.__copied = null; navigator.clipboard.writeText = async (text) => { window.__copied = text; };");
+  await h.clickButton("复制本章");
+  await h.waitText(".notice", "已复制本章笔记");
+  const copied = await driver.executeScript("return window.__copied");
+  assert.strictEqual(copied, "## 第二章\n\n> 第二段划线\n", "复制本章的内容");
   await h.shot("09a-notes-book");
-  step("笔记：立即同步后显示书单；搜索划线与想法并标出关键词；打开一本书按章节显示划线与想法");
+  step("书库：立即同步后显示书单，宽屏时打开第一本；搜索划线与想法并标出关键词；点结果打开这本书，按章节显示与筛选划线与想法；复制本章的内容");
+
+  // 排序与重新同步：书单重排后打开的书不变；选中的章节没有了时回到“全部”；已没有笔记的书标出并排在最后
+  const bookTitles = async () => {
+    const titles = [];
+    for (const el of await driver.findElements(By.css(".book-list .book-item .book-title"))) {
+      titles.push(await el.getText());
+    }
+    return titles;
+  };
+  await h.go("#/library");
+  await h.waitText(".notes-book-head", "读到 42%");
+  assert.deepStrictEqual(await bookTitles(), ["测试之书", "第二本书", "将删除之书"], "默认按最近笔记排序");
+  await driver.findElement(By.css("select.sort-select")).sendKeys("笔记最多");
+  await driver.wait(async () => (await bookTitles())[0] === "将删除之书", 5000, "按笔记最多排序");
+  assert.deepStrictEqual(await bookTitles(), ["将删除之书", "第二本书", "测试之书"]);
+  await h.waitText(".book-item[aria-current=page]", "测试之书");
+  await h.waitText(".notes-book-head", "读到 42%");
+  await h.click(await h.waitText(".library-chapters .chapter-item", "第二章"));
+  await h.waitText(".notes-heading", "第二章");
+  // 在微信读书中删掉“测试之书”第二章的划线与“将删除之书”的全部笔记，“第二本书”变为最近有笔记的书
+  const firstBook = NOTE_BOOKS[0];
+  const otherBook = NOTE_BOOKS[1];
+  const removedBook = NOTE_BOOKS.splice(2, 1)[0];
+  const secondMark = firstBook.bookmarks.splice(1, 1)[0];
+  firstBook.noteCount = 1;
+  otherBook.sort = 1764000000;
+  await h.clickButton("立即同步");
+  await h.waitText(".book-item.removed", "已没有笔记");
+  assert.deepStrictEqual(await bookTitles(), ["第二本书", "测试之书", "将删除之书"], "已没有笔记的书排在最后");
+  await h.waitText(".book-item[aria-current=page]", "测试之书");
+  await h.waitText(".library-chapters .chapter-item[aria-pressed=true]", "全部");
+  await h.waitText(".notes-chapter h3", "第一章");
+  await h.shot("09a-notes-removed");
+  // 恢复数据，后面的用例按原来的三本书
+  NOTE_BOOKS.splice(2, 0, removedBook);
+  firstBook.bookmarks.splice(1, 0, secondMark);
+  firstBook.noteCount = 2;
+  otherBook.sort = 1762500000;
+  await h.clickButton("立即同步");
+  await driver.wait(async () => (await driver.findElements(By.css(".book-item.removed"))).length === 0, 10000, "恢复后没有已删除的书");
+  await driver.findElement(By.css("select.sort-select")).sendKeys("最近笔记");
+  await driver.wait(async () => (await bookTitles())[0] === "测试之书", 5000, "恢复后按最近笔记排序");
+  // 搜索时点书单中的书：清空搜索并打开这本书
+  await h.type(await h.waitFor("input[aria-label='搜索笔记']"), "第二本");
+  await h.waitText(".notes-search", "包含“第二本”的笔记");
+  await h.click(await h.waitText(".book-list .book-item", "第二本书"));
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100002"), 10000, "点书单中的书应打开这本书");
+  await h.waitText(".notes-book-head", "第二本书");
+  assert.strictEqual(await (await h.waitFor("input[aria-label='搜索笔记']")).getAttribute("value"), "", "打开书后清空搜索");
+  step("书库：改变排序或同步后书单重排时打开的书不变；重新同步后已没有笔记的书标出并排在最后，选中的章节没有了时回到全部；搜索时点书单中的书清空搜索并打开这本书");
 
   // 旧地址带 bookId 时跳到书库中的这本书
   await h.go("#/settings/reading");
   await h.waitFor(".account-card");
   await h.go("#/accounts/ok-1/notes/100001");
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "旧的笔记地址应跳到书库中的这本书");
-  await h.waitText(".notes-chapter h4", "第一章");
+  await h.waitText(".notes-book-head", "测试之书");
+  await h.waitText(".note-entry .note-text", "第一段划线");
   // 账号菜单切换账号：书库中打开着一本书时回到书单；账号页打开新账号的同一页面；打开账号页时顶栏跟随
   const menuAccount = async (name) =>
     driver.wait(async () => (await (await h.waitFor(".account-menu summary")).getAttribute("aria-label")) === `账号：${name}`, 10000, `顶栏账号应为 ${name}`);
@@ -723,8 +816,21 @@ async function mobile(env, h, driver, results) {
     ["m06-config", "#/accounts/ok-1/config", ".config-form"],
     ["m07-settings", "#/settings/general", ".settings-grid"],
     ["m08-stats", "#/stats/ok-1", ".heatmap rect"],
-    ["m09-notes", "#/library", "table.notes-books tbody tr"],
+    ["m09-notes", "#/library", ".book-list .book-item .cover"],
+    ["m10-notes-book", "#/library/100001", ".chapter-chips .chapter-item"],
   ];
+  // 手机：搜索后点封面网格中的书，清空搜索并打开这本书，书单隐藏
+  const mobileLibrary = async () => {
+    await h.go("#/library");
+    await h.type(await h.waitFor("input[aria-label='搜索笔记']"), "第二本");
+    await h.waitText(".notes-search", "包含“第二本”的笔记");
+    await h.click(await h.waitText(".book-list .book-item", "第二本书"));
+    await h.waitText(".notes-book-head", "第二本书");
+    assert.strictEqual(await (await driver.findElement(By.css(".library-books"))).isDisplayed(), false, "手机上打开书后隐藏书单");
+    await h.click(await h.waitText(".back-link", "书库"));
+    await h.waitFor(".book-list .book-item .cover");
+    assert.strictEqual(await (await h.waitFor("input[aria-label='搜索笔记']")).getAttribute("value"), "");
+  };
   for (const [name, hash, css] of pages) {
     await h.go(hash);
     await h.waitFor(css);
@@ -750,13 +856,14 @@ async function mobile(env, h, driver, results) {
       await driver.executeScript("delete document.documentElement.dataset.theme");
     }
   }
+  await mobileLibrary();
   await h.go("#/accounts/qr-1/live");
   await h.clickButton("停止");
   await h.waitText(".live-status", "已停止");
   const errors = await h.consoleErrors();
   assert.deepStrictEqual(errors, [], `浏览器控制台不应有错误或警告：\n${errors.join("\n")}`);
   results.push("手机");
-  console.log("✅ 手机宽度（390px）：自动阅读、实时、历史、日历、调度、配置、设置、报告、书库都没有横向滚动，控制台没有错误");
+  console.log("✅ 手机宽度（390px）：自动阅读、实时、历史、日历、调度、配置、设置、报告、书库（封面网格与一本书）都没有横向滚动，控制台没有错误；书库中搜索后点书打开这本书并清空搜索");
 }
 
 // ---------- passkey ----------
