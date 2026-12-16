@@ -323,9 +323,9 @@ async function desktop(env, h, driver, results) {
   const expected = await h.consoleErrors();
   assert.ok(expected.every((line) => /api\/auth\/login .*401/.test(line)), `登录页不应有其他错误：\n${expected.join("\n")}`);
   await login(h, base, panel.generatedPassword);
-  // 登录后进入书库；自动阅读在“设置”中
-  await h.waitText("main .page-title", "书库");
-  await h.waitText(".main-nav a[aria-current=page]", "书库");
+  // 登录后进入读书日记；自动阅读在“设置”中
+  await h.waitText("main .page-title", "读书日记");
+  await h.waitText(".main-nav a[aria-current=page]", "日记");
   await h.waitText(".checkin-dot", "未打卡");
   await h.go("#/settings/reading");
   await h.waitText(".settings-nav a[aria-current=page]", "自动阅读");
@@ -335,7 +335,7 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".selenium-card", "就绪");
   await h.waitText(".selenium-card", "已用 0/1 个会话");
   await h.shot("02-overview");
-  step("登录与自动阅读：密码错误有提示；登录后进入书库，顶栏显示打卡小圆点；设置 › 自动阅读显示 Selenium 状态、3 个账号卡片、今日分钟数与下次运行时间");
+  step("登录与自动阅读：密码错误有提示；登录后进入读书日记，顶栏显示打卡小圆点；设置 › 自动阅读显示 Selenium 状态、3 个账号卡片、今日分钟数与下次运行时间");
 
   // 外观：右上角菜单中切换深色、跟随系统
   const themeOf = () => driver.executeScript("return document.documentElement.getAttribute('data-theme')");
@@ -518,6 +518,12 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".library-chapters .chapter-item[aria-pressed=true]", "全部");
   await h.waitText(".notes-chapter h3", "第一章");
   await h.shot("09a-notes-removed");
+  // 读书日记不含已经删光笔记的书（恢复后的读书日记用例中它会出现）
+  await h.go("#/");
+  await h.waitText(".journal-card .journal-text", "第一段划线");
+  assert.ok(!(await driver.findElement(By.css(".journal-main")).getText()).includes("将删除之书"), "读书日记不应包含已经删光笔记的书");
+  await h.go("#/library");
+  await h.waitFor(".book-item.removed");
   // 恢复数据，后面的用例按原来的三本书
   NOTE_BOOKS.splice(2, 0, removedBook);
   firstBook.bookmarks.splice(1, 0, secondMark);
@@ -534,7 +540,20 @@ async function desktop(env, h, driver, results) {
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100002"), 10000, "点书单中的书应打开这本书");
   await h.waitText(".notes-book-head", "第二本书");
   assert.strictEqual(await (await h.waitFor("input[aria-label='搜索笔记']")).getAttribute("value"), "", "打开书后清空搜索");
-  step("书库：改变排序或同步后书单重排时打开的书不变；重新同步后已没有笔记的书标出并排在最后，选中的章节没有了时回到全部；搜索时点书单中的书清空搜索并打开这本书");
+  step("书库：改变排序或同步后书单重排时打开的书不变；重新同步后已没有笔记的书标出并排在最后（读书日记中不再出现），选中的章节没有了时回到全部；搜索时点书单中的书清空搜索并打开这本书");
+
+  // 读书日记：同步后按日期显示笔记，点书名打开书库中的这本书
+  await h.go("#/");
+  await h.waitText(".journal-card .journal-text", "第一段划线");
+  await h.waitText(".journal-card .journal-thought", "我的想法");
+  await h.waitText(".journal-day .day-summary", "条");
+  assert.strictEqual((await driver.findElements(By.css(".note-heat-cell"))).length, 84, "笔记日历是最近 12 周");
+  await h.waitText(".journal-head .page-title", "小明");
+  await h.waitText(".journal-card .journal-book", "将删除之书");
+  await h.shot("09a-journal");
+  await h.click(await h.waitText(".journal-card .journal-book", "测试之书"));
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "点书名应打开书库中的这本书");
+  step("读书日记：标题显示账号名，按日期显示笔记与笔记日历，点书名打开书库中的这本书");
 
   // 旧地址带 bookId 时跳到书库中的这本书
   await h.go("#/settings/reading");
@@ -808,6 +827,7 @@ async function mobile(env, h, driver, results) {
   await h.clickButton("仅登录", await h.card("扫码测试"));
   await h.waitFor(".scan-card img.qr");
   const pages = [
+    ["m00-journal", "#/", ".journal-card"],
     ["m01-overview", "#/settings/reading", ".selenium-card .badge"],
     ["m02-live-scan", "#/accounts/qr-1/live", ".live .qr-login img.qr"],
     ["m03-history", "#/accounts/ok-1/history", "table.history tbody tr"],
@@ -863,7 +883,7 @@ async function mobile(env, h, driver, results) {
   const errors = await h.consoleErrors();
   assert.deepStrictEqual(errors, [], `浏览器控制台不应有错误或警告：\n${errors.join("\n")}`);
   results.push("手机");
-  console.log("✅ 手机宽度（390px）：自动阅读、实时、历史、日历、调度、配置、设置、报告、书库（封面网格与一本书）都没有横向滚动，控制台没有错误；书库中搜索后点书打开这本书并清空搜索");
+  console.log("✅ 手机宽度（390px）：读书日记、自动阅读、实时、历史、日历、调度、配置、设置、报告、书库（封面网格与一本书）都没有横向滚动，控制台没有错误；书库中搜索后点书打开这本书并清空搜索");
 }
 
 // ---------- passkey ----------
