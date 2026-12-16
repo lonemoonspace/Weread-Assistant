@@ -171,10 +171,9 @@ const Library = {
     });
 
     const allBooks = computed(() => (status.value ? status.value.books : []));
-    const books = computed(() => {
-      const text = query.value.trim().toLowerCase();
-      const list = text ? allBooks.value.filter((item) => `${item.title}\n${item.author}`.toLowerCase().includes(text)) : [...allBooks.value];
-      // 已没有笔记的书始终排在最后
+    // 按选择的方式排序（接口返回的书单按最近笔记排列）；已没有笔记的书始终排在最后
+    const sortedBooks = computed(() => {
+      const list = [...allBooks.value];
       const removed = (item) => Number(Boolean(item.removed));
       if (sort.value === "count") {
         list.sort((a, b) => removed(a) - removed(b) || noteCount(b) - noteCount(a));
@@ -183,9 +182,25 @@ const Library = {
       }
       return list;
     });
+    const books = computed(() => {
+      const text = query.value.trim().toLowerCase();
+      return text ? sortedBooks.value.filter((item) => `${item.title}\n${item.author}`.toLowerCase().includes(text)) : sortedBooks.value;
+    });
     const activeCount = computed(() => allBooks.value.filter((item) => !item.removed).length);
-    // 打开的书：地址中的书；宽屏且没有指定时是书单中的第一本
-    const activeId = computed(() => props.book || (wide.value && allBooks.value.length ? allBooks.value[0].bookId : ""));
+    // 宽屏且地址中没有指定书时自动打开的书：书单第一次出现时取当时排在第一的书，之后固定不变，
+    // 同步完成或改变排序时书单重排，打开的书不会悄悄换掉
+    const autoId = ref("");
+    watch(
+      [wide, sortedBooks],
+      () => {
+        if (wide.value && !autoId.value && sortedBooks.value.length) {
+          autoId.value = sortedBooks.value[0].bookId;
+        }
+      },
+      { immediate: true }
+    );
+    // 打开的书：地址中的书；宽屏且没有指定时是自动打开的书
+    const activeId = computed(() => props.book || (wide.value ? autoId.value : ""));
     const activeBook = computed(() => allBooks.value.find((item) => item.bookId === activeId.value) || (detail.value && detail.value.book) || null);
 
     async function loadDetail() {
@@ -230,6 +245,12 @@ const Library = {
         });
       }
       return list;
+    });
+    // 选中的章节在重新同步后没有了（例如这一章的笔记全部删除）时回到“全部”
+    watch(sections, (list) => {
+      if (chapter.value !== "all" && !list.some((item) => item.key === chapter.value)) {
+        chapter.value = "all";
+      }
     });
     const totalEntries = computed(() => sections.value.reduce((sum, item) => sum + item.entries.length, 0));
     const shown = computed(() => (chapter.value === "all" ? sections.value : sections.value.filter((item) => item.key === chapter.value)));
@@ -306,7 +327,7 @@ const Library = {
     <div v-else class="library" :class="{ 'book-open': Boolean(book), searching: Boolean(query.trim()) }">
       <aside class="library-books" aria-label="书">
         <div class="pane-head">
-          <h1 class="page-title">书库 <small class="muted">{{ activeCount }} 本</small></h1>
+          <h1 class="page-title">书库 <small class="muted">{{ account.name }} · {{ activeCount }} 本</small></h1>
           <select v-model="sort" aria-label="排序" class="sort-select">
             <option v-for="[value, label] in SORTS" :key="value" :value="value">{{ label }}</option>
           </select>
@@ -320,12 +341,13 @@ const Library = {
             :class="{ removed: item.removed }"
             :href="'#/library/' + item.bookId"
             :aria-current="item.bookId === activeId ? 'page' : null"
+            @click="query = ''"
           >
             <span class="cover" :class="coverClass(item.bookId)" aria-hidden="true"><span class="cover-title">{{ item.title }}</span></span>
             <span class="book-text">
               <span class="book-title">{{ item.title }}</span>
               <span class="book-sub">
-                <span class="book-author">{{ item.author }}<template v-if="item.author"> · </template></span>{{ noteCount(item) }} 条<span class="book-when"><template v-if="item.removed"> · 已没有笔记（保留备份）</template><template v-else-if="item.sort"> · {{ relativeDay(item.sort) }}</template></span>
+                <span class="book-author">{{ item.author }}<template v-if="item.author"> · </template></span>{{ noteCount(item) }} 条<span v-if="item.removed" class="book-removed"><span class="book-sep"> · </span>已没有笔记（保留备份）</span><span v-else-if="item.sort" class="book-when"> · {{ relativeDay(item.sort) }}</span>
               </span>
             </span>
           </a>
