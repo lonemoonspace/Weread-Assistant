@@ -462,6 +462,37 @@ async function desktop(env, h, driver, results) {
   await h.shot("09a-notes-book");
   step("书库：立即同步后显示书单，宽屏时打开第一本；搜索划线与想法并标出关键词；点结果打开这本书，按章节显示与筛选划线与想法；读书日记按日期显示笔记与笔记日历");
 
+  // 旧地址带 bookId 时跳到书库中的这本书
+  await h.go("#/settings/reading");
+  await h.waitFor(".account-card");
+  await h.go("#/accounts/ok-1/notes/100001");
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "旧的笔记地址应跳到书库中的这本书");
+  await h.waitText(".notes-chapter h4", "第一章");
+  // 账号菜单切换账号：书库中打开着一本书时回到书单；账号页打开新账号的同一页面；打开账号页时顶栏跟随
+  const menuAccount = async (name) =>
+    driver.wait(async () => (await (await h.waitFor(".account-menu summary")).getAttribute("aria-label")) === `账号：${name}`, 10000, `顶栏账号应为 ${name}`);
+  const chooseAccount = async (name) => {
+    await h.click(await h.waitFor(".account-menu summary"));
+    await h.click(await h.waitText(".account-menu .menu-panel button.menu-item", name));
+  };
+  await menuAccount("小明");
+  await chooseAccount("扫码测试");
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library"), 10000, "书库中切换账号后应回到书单");
+  await menuAccount("扫码测试");
+  await h.go("#/accounts/ok-1/history");
+  await menuAccount("小明");
+  await chooseAccount("长时间阅读");
+  await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/accounts/slow-1/history"), 10000, "账号页中切换账号后应打开新账号的同一页面");
+  await menuAccount("长时间阅读");
+  await h.waitText(".settings-nav a[aria-current=page]", "长时间阅读");
+  // 新建账号页不高亮设置中的分组
+  await h.go("#/accounts/new");
+  await h.waitText("main", "账号 ID");
+  assert.strictEqual((await driver.findElements(By.css(".settings-nav a[aria-current=page]"))).length, 0, "新建账号页不应高亮设置分组");
+  await h.go("#/accounts/ok-1/live");
+  await menuAccount("小明");
+  step("账号切换：旧笔记地址带书时跳到这本书；书库中切换账号回到书单，账号页中切换打开新账号的同一页面，打开账号页时顶栏跟随；新建账号页不高亮分组");
+
   await h.go("#/stats/ok-1");
   await h.waitFor(".heatmap rect");
   await h.waitText(".metrics-grid", "连续打卡");
@@ -897,9 +928,20 @@ async function passkeys(h, driver, results) {
     assert.strictEqual((await driver.findElements(By.css("dialog.reauth-dialog[open]"))).length, 0, "验证后对话框关闭");
     step("二次验证：超过有效期后删除 passkey 时弹出验证对话框，用 passkey 验证后完成删除");
 
-    // 需要二次验证时接口返回 403（添加、删除 passkey 与切换密码登录）、验证密码错误时返回 400，浏览器会记请求失败；只允许这两种
+    // 备份与迁移：导出同样要求二次验证，对话框在这个分组中也能弹出
+    await h.go("#/settings/backup");
+    await h.waitText("main h2", "备份与迁移");
+    await driver.sleep(3500);
+    await h.clickButton("导出备份");
+    const backupDialog = await h.waitFor("dialog.reauth-dialog[open]");
+    await h.type(await h.waitFor("dialog.reauth-dialog input[type=password]"), password);
+    await h.clickButton("用密码验证", backupDialog);
+    await h.waitText(".notice", "已导出");
+    step("二次验证：在“备份与迁移”中超过有效期后导出备份，弹出验证对话框，验证后完成导出");
+
+    // 需要二次验证时接口返回 403（添加、删除 passkey、切换密码登录与导出备份）、验证密码错误时返回 400，浏览器会记请求失败；只允许这两种
     const errors = (await h.consoleErrors()).filter(
-      (line) => !/api\/auth\/(passkeys|password-login)\S* .*403/.test(line) && !/api\/auth\/reauth .*400/.test(line)
+      (line) => !/api\/(auth\/(passkeys|password-login)|backup\/export)\S* .*403/.test(line) && !/api\/auth\/reauth .*400/.test(line)
     );
     assert.deepStrictEqual(errors, [], `浏览器控制台不应有错误或警告：\n${errors.join("\n")}`);
   } finally {

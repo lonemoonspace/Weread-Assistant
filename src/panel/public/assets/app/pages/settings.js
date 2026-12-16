@@ -351,7 +351,6 @@ export const SettingsPage = {
         <button type="submit" :aria-busy="addingPasskey" :disabled="addingPasskey">添加 passkey</button>
       </form>
       <p v-else-if="onPasskeyOrigin" class="muted">这个浏览器不支持 passkey。</p>
-      <reauth-dialog :passkeys="passkeys" />
 
       <h4>密码登录</h4>
       <label class="switch-line">
@@ -399,5 +398,8 @@ export const SettingsPage = {
       <h3>关于</h3>
       <p>WeReadAssistant {{ state.session.version }}。非微信读书官方工具，与腾讯无关；打卡统计按本工具的运行记录计算，非微信读书官方数据。</p>
     </section>
-    </template>`,
+    </template>
+
+    <!-- 登录与安全、备份与迁移中的操作都可能要求二次验证，对话框放在分组之外 -->
+    <reauth-dialog :passkeys="passkeys" />`,
 };
