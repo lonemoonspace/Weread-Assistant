@@ -83,7 +83,7 @@ const Journal = {
     </article>
     <template v-else>
     <hgroup class="page-head journal-head">
-      <h1 class="page-title">读书日记</h1>
+      <h1 class="page-title">读书日记 <small class="muted">{{ account.name }}</small></h1>
       <p class="journal-stats muted">
         <span>本月 {{ data.stats.monthNotes }} 条笔记</span>
         <span v-if="data.stats.streak">连续 {{ data.stats.streak }} 天</span>
@@ -92,6 +92,10 @@ const Journal = {
     </hgroup>
     <div class="journal">
       <div class="journal-main">
+        <p v-if="data.synced && !notes.configured" class="callout callout-warn">
+          API Key 已经清除，笔记不再同步；这里是之前同步的内容。<a :href="'#/accounts/' + account.id + '/config'">重新填写</a>
+        </p>
+        <p v-else-if="notes.lastError" class="error-text">最近一次同步失败（{{ formatDateTime(notes.lastErrorAt, tz()) }}）：{{ notes.lastError }}</p>
         <p v-if="!data.synced" class="muted">还没有同步过笔记，可以在<a href="#/library">书库</a>中立即同步。</p>
         <p v-else-if="!days.length" class="muted">微信读书中还没有划线或想法。</p>
         <section v-for="day in days" :key="day.date" class="journal-day">
