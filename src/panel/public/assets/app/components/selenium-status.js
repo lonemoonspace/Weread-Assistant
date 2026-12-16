@@ -132,7 +132,7 @@ export const SeleniumStatus = {
         </p>
         <div v-if="server.builtin && server.state === 'unreachable'" class="selenium-alert alert-error" role="alert">
           <p><strong>内置浏览器不可用：{{ server.error }}。</strong>阅读和扫码登录都无法开始。</p>
-          <p>Docker 镜像中已包含浏览器；不使用镜像运行面板时，请安装 Chromium 与同一版本的 chromedriver，或在<a href="#/settings">设置</a>中填写 Selenium 地址。</p>
+          <p>Docker 镜像中已包含浏览器；不使用镜像运行面板时，请安装 Chromium 与同一版本的 chromedriver，或在<a href="#/settings/general">设置 › 面板与默认配置</a>中填写 Selenium 地址。</p>
         </div>
         <div v-else-if="server.state === 'unreachable'" class="selenium-alert alert-error" role="alert">
           <p><strong>无法连接 Selenium：{{ server.error }}。</strong>阅读和扫码登录都无法开始。</p>
@@ -145,7 +145,7 @@ export const SeleniumStatus = {
           其中 {{ server.foreignSessions }} 个会话不属于面板正在进行的运行（可能是其他程序使用，或没有正常关闭的会话，Selenium 会在会话空闲超时后回收）。
         </p>
         <p v-if="server.overCommitted" class="selenium-alert alert-warn">
-          “同时运行的账号数”为 {{ data.maxConcurrentRuns }}，但这个 Selenium 只有 {{ server.sessions.total }} 个会话：多出的运行会在 Selenium 中等待，超时后失败。请在<a href="#/settings">设置</a>中调低，或调大 Selenium 的 <code>SE_NODE_MAX_SESSIONS</code>。
+          “同时运行的账号数”为 {{ data.maxConcurrentRuns }}，但这个 Selenium 只有 {{ server.sessions.total }} 个会话：多出的运行会在 Selenium 中等待，超时后失败。请在<a href="#/settings/general">设置 › 面板与默认配置</a>中调低，或调大 Selenium 的 <code>SE_NODE_MAX_SESSIONS</code>。
         </p>
       </div>
       <small v-if="checkedAt" class="muted">检查于 {{ checkedAt }}</small>
