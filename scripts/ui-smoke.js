@@ -518,6 +518,12 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".library-chapters .chapter-item[aria-pressed=true]", "全部");
   await h.waitText(".notes-chapter h3", "第一章");
   await h.shot("09a-notes-removed");
+  // 读书日记不含已经删光笔记的书（恢复后的读书日记用例中它会出现）
+  await h.go("#/");
+  await h.waitText(".journal-card .journal-text", "第一段划线");
+  assert.ok(!(await driver.findElement(By.css(".journal-main")).getText()).includes("将删除之书"), "读书日记不应包含已经删光笔记的书");
+  await h.go("#/library");
+  await h.waitFor(".book-item.removed");
   // 恢复数据，后面的用例按原来的三本书
   NOTE_BOOKS.splice(2, 0, removedBook);
   firstBook.bookmarks.splice(1, 0, secondMark);
@@ -534,7 +540,7 @@ async function desktop(env, h, driver, results) {
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100002"), 10000, "点书单中的书应打开这本书");
   await h.waitText(".notes-book-head", "第二本书");
   assert.strictEqual(await (await h.waitFor("input[aria-label='搜索笔记']")).getAttribute("value"), "", "打开书后清空搜索");
-  step("书库：改变排序或同步后书单重排时打开的书不变；重新同步后已没有笔记的书标出并排在最后，选中的章节没有了时回到全部；搜索时点书单中的书清空搜索并打开这本书");
+  step("书库：改变排序或同步后书单重排时打开的书不变；重新同步后已没有笔记的书标出并排在最后（读书日记中不再出现），选中的章节没有了时回到全部；搜索时点书单中的书清空搜索并打开这本书");
 
   // 读书日记：同步后按日期显示笔记，点书名打开书库中的这本书
   await h.go("#/");
@@ -542,10 +548,12 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".journal-card .journal-thought", "我的想法");
   await h.waitText(".journal-day .day-summary", "条");
   assert.strictEqual((await driver.findElements(By.css(".note-heat-cell"))).length, 84, "笔记日历是最近 12 周");
+  await h.waitText(".journal-head .page-title", "小明");
+  await h.waitText(".journal-card .journal-book", "将删除之书");
   await h.shot("09a-journal");
   await h.click(await h.waitText(".journal-card .journal-book", "测试之书"));
   await driver.wait(async () => (await driver.getCurrentUrl()).endsWith("#/library/100001"), 10000, "点书名应打开书库中的这本书");
-  step("读书日记：按日期显示笔记与笔记日历，点书名打开书库中的这本书");
+  step("读书日记：标题显示账号名，按日期显示笔记与笔记日历，点书名打开书库中的这本书");
 
   // 旧地址带 bookId 时跳到书库中的这本书
   await h.go("#/settings/reading");

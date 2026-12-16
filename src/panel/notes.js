@@ -199,7 +199,7 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     return { hits, truncated: false };
   }
 
-  // 已同步的全部书的划线与想法（每周报告统计新增笔记用）；还没有同步过时为 null
+  // 已同步的全部书的划线与想法（每周报告统计新增笔记、读书日记用）；还没有同步过时为 null
   // excludeRemoved：不含在微信读书中已经删光笔记的书（removed）
   function syncedBooks(accountId, { excludeRemoved = false } = {}) {
     const index = readIndex(accountId);
@@ -212,7 +212,8 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
       .filter((saved) => saved && Array.isArray(saved.highlights) && Array.isArray(saved.reviews));
   }
 
-  // 读书日记：按日期排列的笔记。摊平后的笔记按账号缓存，同步（成功或失败）后与时区变化后重建
+  // 读书日记：按日期排列的笔记。摊平后的笔记按账号缓存，同步（成功或失败）后与时区变化后重建。
+  // 与每周报告一致，不含在微信读书中已经删光笔记的书（书库中作为备份保留并标出）
   const journalCache = new Map();
   function journal(accountId, { before = "" } = {}) {
     const index = readIndex(accountId);
@@ -224,7 +225,7 @@ function createNotesService({ dataDir, store, officialOptions = {}, clock = syst
     const key = `${index.syncedAt}|${index.lastErrorAt || ""}|${timezone}`;
     let cached = journalCache.get(accountId);
     if (!cached || cached.key !== key) {
-      cached = { key, items: flattenNotes(syncedBooks(accountId) || [], timezone) };
+      cached = { key, items: flattenNotes(syncedBooks(accountId, { excludeRemoved: true }) || [], timezone) };
       journalCache.set(accountId, cached);
     }
     return { synced: true, ...buildJournal(cached.items, { today, before }) };

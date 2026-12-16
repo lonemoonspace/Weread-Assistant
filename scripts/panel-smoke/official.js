@@ -136,7 +136,9 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
       const lastDay = journal.days[journal.days.length - 1].date;
       const older = (await panel.call("GET", `api/accounts/me/notes/journal?before=${lastDay}`)).json;
       assert.deepStrictEqual([older.days, older.heat], [[], undefined]);
-      assert.strictEqual((await panel.call("GET", "api/accounts/me/notes/journal?before=yesterday")).status, 400);
+      for (const bad of ["yesterday", "2026-13-01", "2026-02-31", "2026-00-10"]) {
+        assert.strictEqual((await panel.call("GET", `api/accounts/me/notes/journal?before=${bad}`)).status, 400, bad);
+      }
 
       // 再同步一次：没有变化的书不再读取；第二本删光了笔记：保留并标记 removed
       const before = gateway.requests.length;
@@ -160,7 +162,11 @@ module.exports = async function officialScenarios({ scenario, startAuthed }) {
       );
       assert.match(fs.readFileSync(path.join(notesDir, "markdown", "测试之书.md"), "utf8"), /## 书评与其他想法\n\n新想法/);
       const refreshed = (await panel.call("GET", "api/accounts/me/notes/journal")).json;
-      assert.deepStrictEqual([refreshed.total, refreshed.days[0].items[0].reviews], [4, ["新想法"]], "同步后读书日记重新整理");
+      assert.deepStrictEqual([refreshed.total, refreshed.days[0].items[0].reviews], [3, ["新想法"]], "同步后读书日记重新整理");
+      assert.ok(
+        refreshed.days.every((day) => day.items.every((item) => item.bookId !== "100002")),
+        "读书日记不含在微信读书中已经删光笔记的书"
+      );
       // 搜索按文件修改时间缓存：重新同步后能搜到新内容
       assert.deepStrictEqual((await panel.call("GET", `api/accounts/me/notes/search?q=${encodeURIComponent("新想法")}`)).json.hits.map((hit) => hit.reviews), [["新想法"]]);
 

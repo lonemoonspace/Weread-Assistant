@@ -3,6 +3,7 @@ const express = require("express");
 const { OfficialApiError, createOfficialApi } = require("../../../official/api");
 const { findAccount } = require("../../accounts");
 const { resolveAccountConfig } = require("../../config");
+const { addDays } = require("../../dates");
 const { PanelError, badRequest } = require("../../errors");
 const { safeFileName } = require("../../notes");
 
@@ -75,7 +76,8 @@ function officialRoutes({ dataDir, store, options, notes, reports }) {
   router.get("/accounts/:id/notes/journal", (req, res) => {
     findAccount(store.get(), req.params.id);
     const before = typeof req.query.before === "string" ? req.query.before : "";
-    if (before && !/^\d{4}-\d{2}-\d{2}$/.test(before)) {
+    // 只接受存在的日期：2026-02-31、2026-13-01 换算后不等于原值
+    if (before && (!/^\d{4}-\d{2}-\d{2}$/.test(before) || addDays(before, 0) !== before)) {
       throw badRequest("before 应为 YYYY-MM-DD");
     }
     res.json(notes.journal(req.params.id, { before }));
