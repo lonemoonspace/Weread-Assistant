@@ -7,7 +7,7 @@ const { CONFIG_SCHEMA } = require("../../config/schema");
 const { formatLocalTimestamp } = require("../../shared/log");
 const { ensurePrivateDir } = require("../../shared/files");
 const { findAccount } = require("../accounts");
-const { accountDataDir, resolveAccountConfig } = require("../config");
+const { accountDataDir, durationRange, resolveAccountConfig } = require("../config");
 const { PanelError, badRequest } = require("../errors");
 const { AUTO_TRIGGERS, retriesLeftFor } = require("../retry");
 const { newRunId, runDir, writeRunMeta } = require("../runs");
@@ -239,14 +239,15 @@ function createRunner({
       return;
     }
 
-    // 重试、补跑与恢复按计划器给出的分钟数读；其他运行在设定时长之上随机多读 0 到 durationJitter 分钟
+    // 重试、补跑与恢复按计划器给出的分钟数读；其他运行在阅读时长与上限之间随机取分钟数
     if (run.mode === "read") {
       const override = run.minutesOverride != null;
-      const extra = !override && config.durationJitter > 0 ? crypto.randomInt(config.durationJitter + 1) : 0;
+      const range = override ? null : durationRange(config);
+      const minutes = override ? run.minutesOverride : range.min + crypto.randomInt(range.max - range.min + 1);
       // 不超过配置允许的最大时长，子进程会再校验一次配置
-      config = Object.freeze({ ...config, duration: Math.min(override ? run.minutesOverride : config.duration + extra, MAX_DURATION) });
-      if (extra > 0) {
-        panelLog(run, `本次阅读时长随机增加 ${extra} 分钟，共 ${config.duration} 分钟`);
+      config = Object.freeze({ ...config, duration: Math.min(minutes, MAX_DURATION) });
+      if (range && range.max > range.min) {
+        panelLog(run, `本次阅读时长在 ${range.min}–${range.max} 分钟之间随机取 ${config.duration} 分钟`);
       }
     }
     run.config = config;

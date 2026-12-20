@@ -53,7 +53,7 @@ module.exports = async function startupScenarios({ scenario, start, login, start
         ["plain", undefined],
       ]
     );
-    assert.deepStrictEqual([...migrated.migrations].sort(), ["drop-profile-name", "legacy-selenium-url"]);
+    assert.deepStrictEqual([...migrated.migrations].sort(), ["drop-profile-name", "duration-jitter-to-max", "legacy-selenium-url"]);
     await panel.close();
 
     // 迁移只做一次：之后在面板中主动填写的同一地址重启后保留
@@ -62,6 +62,37 @@ module.exports = async function startupScenarios({ scenario, start, login, start
     await again.close();
     await (await start({ dataDir })).close();
     assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).defaults.seleniumUrl, "http://selenium:4444", "迁移过一次后不再清空");
+  });
+
+  await scenario("“时长随机增加”换成“阅读时长上限”：按原来的范围换算，只做一次", async () => {
+    const dataDir = tempDir();
+    const file = path.join(dataDir, "panel.json");
+    const legacy = {
+      version: 1,
+      auth: { passwordHash: await hashPassword("old-password") },
+      defaults: { duration: "30", durationJitter: 10 },
+      accounts: [
+        { id: "inherit", name: "继承", overrides: {} },
+        { id: "own", name: "自己的时长", overrides: { duration: 60 } },
+        { id: "off", name: "关闭随机", overrides: { durationJitter: 0 } },
+      ],
+    };
+    fs.writeFileSync(file, JSON.stringify(legacy), { mode: 0o600 });
+    const panel = await startAuthed({ dataDir });
+    const migrated = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepStrictEqual(migrated.defaults, { duration: "30", durationMax: 40 });
+    assert.deepStrictEqual(
+      migrated.accounts.map((account) => [account.id, account.overrides]),
+      [
+        ["inherit", {}],
+        ["own", { duration: 60, durationMax: 70 }],
+        ["off", { durationMax: 0 }],
+      ]
+    );
+    assert.ok(migrated.migrations.includes("duration-jitter-to-max"));
+    const effective = (await panel.call("GET", "api/accounts/own")).json.effective;
+    assert.deepStrictEqual([effective.duration, effective.durationMax, "durationJitter" in effective], [60, 70, false]);
+    await panel.close();
   });
 
   await scenario("panel.json 修改前保存上一版；损坏时备份损坏文件并从上一版恢复，上一版也不可用时拒绝启动", async () => {

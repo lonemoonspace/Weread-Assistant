@@ -6,7 +6,7 @@ const { ensurePrivateDir, writeFileAtomic } = require("../shared/files");
 const { VERSION } = require("../shared/version");
 const { normalizeName } = require("./accounts");
 const { normalizeChallenge } = require("./challenge");
-const { ACCOUNT_ID_PATTERN, accountDataDir, applyConfigPatch, isSensitiveValue, maskValues } = require("./config");
+const { ACCOUNT_ID_PATTERN, accountDataDir, applyConfigPatch, convertDurationJitter, isSensitiveValue, maskValues } = require("./config");
 const { PanelError, badRequest } = require("./errors");
 const { normalizeGoal } = require("./goal");
 const { normalizeSplit } = require("./split");
@@ -251,6 +251,9 @@ async function openBackup(raw, passphrase = "") {
       cookies: extra.cookies === undefined ? null : extra.cookies,
     };
   });
+  const defaults = { ...(raw.defaults || {}), ...(isPlainObject(sealed.defaults) ? sealed.defaults : {}) };
+  // 旧版备份中的 durationJitter 换成阅读时长上限，与启动迁移相同
+  convertDurationJitter(defaults, accounts.filter(isPlainObject).map((item) => item.overrides));
   return {
     exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt : "",
     appVersion: typeof raw.appVersion === "string" ? raw.appVersion : "",
@@ -259,7 +262,7 @@ async function openBackup(raw, passphrase = "") {
     cookiesIncluded: raw.cookiesIncluded === true,
     omittedSecrets: Array.isArray(raw.omittedSecrets) ? raw.omittedSecrets.filter(isPlainObject).slice(0, 1000) : [],
     settings: raw.settings || null,
-    defaults: { ...(raw.defaults || {}), ...(isPlainObject(sealed.defaults) ? sealed.defaults : {}) },
+    defaults,
     accounts,
   };
 }

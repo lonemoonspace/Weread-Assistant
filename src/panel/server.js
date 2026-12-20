@@ -26,7 +26,7 @@ const { createRunner } = require("./runner");
 const { cleanupRunTempDirs } = require("./runner/process");
 const { markInterruptedRuns, restrictRunDirs } = require("./runs");
 const { createScheduler } = require("./scheduler");
-const { dropProfileName, migrateLegacySeleniumUrl, warnPasswordLogin, warnUnusablePasskeys } = require("./startup");
+const { dropProfileName, migrateDurationJitter, migrateLegacySeleniumUrl, warnPasswordLogin, warnUnusablePasskeys } = require("./startup");
 const { warmAccountDays } = require("./stats");
 const { createStore } = require("./store");
 
@@ -146,6 +146,7 @@ async function startPanel(options) {
       await migrateLegacySeleniumUrl(store);
     }
     await dropProfileName(store);
+    await migrateDurationJitter(store);
     // 会话保存在 sessions.json 中，面板重启后已登录的设备不必重新登录
     auth = createAuth({
       store,

@@ -2,7 +2,7 @@ const express = require("express");
 const { resolveConfig } = require("../../../config/resolve");
 const { sendTestNotification } = require("../../../notify");
 const { createSeleniumChecker, displaySeleniumUrl, normalizeSeleniumUrl } = require("../../../shared/selenium");
-const { applyConfigPatch, maskValues, publicSchema, resolveAccountConfig } = require("../../config");
+const { applyConfigPatch, checkDurationRange, maskValues, publicSchema, resolveAccountConfig } = require("../../config");
 const { PanelError, badRequest, requireObject } = require("../../errors");
 const { findAccount } = require("../../accounts");
 const { applySettingsPatch } = require("../../settings");
@@ -30,6 +30,7 @@ function settingsRoutes({ options, dataDir, store, runner, checkLocalBrowser }) 
       }
       if (body.defaults !== undefined) {
         draft.defaults = applyConfigPatch(draft.defaults, body.defaults, { scope: "defaults" });
+        checkDurationRange({}, draft.defaults, body.defaults);
       }
     });
     // 调大并发数后立即启动排队中的运行
