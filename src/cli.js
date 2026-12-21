@@ -96,8 +96,9 @@ function configFromPanelAccount(accountId) {
   }
   const { createStore } = require("./panel/store");
   const { findAccount } = require("./panel/accounts");
-  const { resolveAccountConfig } = require("./panel/config");
-  const data = createStore(dataDir, { readOnly: true }).get();
+  const { resolveAccountConfig, withDurationJitterConverted } = require("./panel/config");
+  // 升级后还没启动过面板时，旧配置项按启动迁移的规则换算后再用
+  const data = withDurationJitterConverted(createStore(dataDir, { readOnly: true }).get());
   const account = findAccount(data, accountId);
   if (!account.enabled) {
     throw new Error(`账号已停用：${accountId}，请先在面板中启用`);
@@ -138,10 +139,11 @@ async function exportCommand(args) {
   }
   const { createStore } = require("./panel/store");
   const { backupFileName, buildBackup } = require("./panel/backup");
+  const { withDurationJitterConverted } = require("./panel/config");
   const { writeFileAtomic } = require("./shared/files");
   // 只去掉末尾的换行：密码文件通常以换行结尾
   const passphrase = options.passphraseFile ? fs.readFileSync(options.passphraseFile, "utf8").replace(/\r?\n$/, "") : "";
-  const data = createStore(dataDir, { readOnly: true }).get();
+  const data = withDurationJitterConverted(createStore(dataDir, { readOnly: true }).get());
   const backup = await buildBackup(data, { dataDir, includeSecrets: options.includeSecrets, includeCookies: options.includeCookies, passphrase });
   const text = `${JSON.stringify(backup, null, 2)}\n`;
   if (options.out === "-") {

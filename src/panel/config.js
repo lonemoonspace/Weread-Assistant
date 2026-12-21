@@ -15,6 +15,8 @@ const SECRET_MASK = "••••••";
 
 const EDITABLE_FIELDS = CONFIG_SCHEMA.filter((field) => !PANEL_MANAGED_KEYS.has(field.key));
 const FIELD_BY_KEY = new Map(EDITABLE_FIELDS.map((field) => [field.key, field]));
+const DURATION_FIELD = FIELD_BY_KEY.get("duration");
+const MAX_DURATION = DURATION_FIELD.max;
 
 function describeField(field) {
   const { key, type, group, label, description, options, min, max, secret, accountOnly } = field;
@@ -175,6 +177,93 @@ function applyConfigPatch(current, patch, { scope = "account" } = {}) {
   return next;
 }
 
+// 每次阅读的分钟数范围：阅读时长为下限，durationMax 大于它时为上限，否则固定为阅读时长。
+// 两项可以分别来自全局默认与账号覆盖，所以运行时不要求上限不小于下限，只在保存同一层的值时校验
+function durationRange(config) {
+  const min = config.duration;
+  const max = Number.isInteger(config.durationMax) && config.durationMax > min ? Math.min(config.durationMax, MAX_DURATION) : min;
+  return { min, max: Math.max(min, max) };
+}
+
+// 保存全局默认或账号覆盖时：这一层填了上限（大于 0）而上限小于这一层实际的阅读时长，多半是填错了，拒绝保存。
+// base 为这一层之上的值（账号为全局默认，全局默认为空），values 为这一层保存后的值，patch 为这次提交的修改：
+// 只在修改了这两项时检查，改其他配置时不因为上一层后来改了阅读时长而保存不了
+function checkDurationRange(base, values, patch) {
+  const touched = patch && typeof patch === "object" && (Object.hasOwn(patch, "duration") || Object.hasOwn(patch, "durationMax"));
+  if (!touched || !Number.isInteger(values.durationMax) || values.durationMax === 0) {
+    return;
+  }
+  const merged = { ...base, ...values };
+  const duration = merged.duration === undefined ? DURATION_FIELD.default : merged.duration;
+  if (values.durationMax < duration) {
+    throw badRequest(`${FIELD_BY_KEY.get("durationMax").label}（${values.durationMax}）不能小于阅读时长（${duration} 分钟）；不需要随机时填 0`);
+  }
+}
+
+// 0.6.1 及以前的 durationJitter（在阅读时长之上随机多读 0 到该值分钟）换成阅读时长上限 durationMax = 阅读时长 + durationJitter，
+// 每个账号实际的随机范围保持不变。就地修改 defaults 与各账号的 overrides；用于启动迁移与导入旧版备份
+function convertDurationJitter(defaults, overridesList) {
+  // 没有旧字段时什么都不改（新版的备份与已迁移的数据）
+  if (![defaults, ...overridesList].some((values) => values && Object.hasOwn(values, "durationJitter"))) {
+    return 0;
+  }
+  // 手工写入或很早的版本保存的可能是字符串（例如 "30"），与运行时一样按整数解析；无效的值视为没有设置
+  const intOf = (value) => {
+    if (Number.isInteger(value)) {
+      return value;
+    }
+    return typeof value === "string" && /^\s*\d+\s*$/.test(value) ? Number.parseInt(value, 10) : undefined;
+  };
+  const jitterOf = (values) => intOf(values.durationJitter);
+  const durationOf = (values) => intOf(values.duration);
+  const maxFor = (duration, jitter) => (jitter > 0 ? Math.min(duration + jitter, MAX_DURATION) : 0);
+  const baseDuration = durationOf(defaults) === undefined ? DURATION_FIELD.default : durationOf(defaults);
+  const baseJitter = jitterOf(defaults) === undefined ? 0 : jitterOf(defaults);
+  const baseMax = Object.hasOwn(defaults, "durationMax") ? intOf(defaults.durationMax) || 0 : maxFor(baseDuration, baseJitter);
+  let changed = 0;
+  for (const overrides of overridesList) {
+    if (!overrides || (!Object.hasOwn(overrides, "durationJitter") && !Object.hasOwn(overrides, "duration"))) {
+      continue;
+    }
+    const hadJitter = Object.hasOwn(overrides, "durationJitter");
+    if (!Object.hasOwn(overrides, "durationMax")) {
+      const duration = durationOf(overrides) === undefined ? baseDuration : durationOf(overrides);
+      const jitter = jitterOf(overrides) === undefined ? baseJitter : jitterOf(overrides);
+      const max = maxFor(duration, jitter);
+      // 只在与继承的上限算出的范围不同时写入覆盖
+      if (durationRange({ duration, durationMax: max }).max !== durationRange({ duration, durationMax: baseMax }).max) {
+        overrides.durationMax = max;
+        changed += 1;
+      }
+    }
+    if (hadJitter) {
+      delete overrides.durationJitter;
+      changed += 1;
+    }
+  }
+  if (Object.hasOwn(defaults, "durationJitter")) {
+    if (!Object.hasOwn(defaults, "durationMax") && baseMax > 0) {
+      defaults.durationMax = baseMax;
+    }
+    delete defaults.durationJitter;
+    changed += 1;
+  }
+  return changed;
+}
+
+// 启动迁移的名称（记录在 panel.json 的 migrations 中）
+const DURATION_JITTER_MIGRATION = "duration-jitter-to-max";
+
+// 命令行只读打开面板数据（run、export）时不执行启动迁移：还没迁移过的数据在内存中换算一份，不写回文件
+function withDurationJitterConverted(data) {
+  if (data.migrations.includes(DURATION_JITTER_MIGRATION)) {
+    return data;
+  }
+  const copy = JSON.parse(JSON.stringify(data));
+  convertDurationJitter(copy.defaults, copy.accounts.map((account) => account.overrides));
+  return copy;
+}
+
 // 账号 ID 在拼接路径前再校验一次，手工写入 panel.json 的 ID 不会指向数据目录之外
 function accountDataDir(panelDataDir, accountId) {
   if (!ACCOUNT_ID_PATTERN.test(accountId)) {
@@ -201,11 +290,16 @@ function publicEffectiveConfig(config) {
 module.exports = {
   SECRET_MASK,
   ACCOUNT_ID_PATTERN,
+  DURATION_JITTER_MIGRATION,
   accountDataDir,
   applyConfigPatch,
+  checkDurationRange,
+  convertDurationJitter,
+  durationRange,
   isSensitiveValue,
   maskValues,
   publicEffectiveConfig,
   publicSchema,
   resolveAccountConfig,
+  withDurationJitterConverted,
 };

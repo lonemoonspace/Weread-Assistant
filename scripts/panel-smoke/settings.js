@@ -72,6 +72,8 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
       [{ settings: { bogus: 1 } }, /未知的设置项：bogus/],
       [{ defaults: { duration: 0 } }, /阅读时长（分钟） 必须在 1–1440 之间/],
       [{ defaults: { duration: "9".repeat(400) } }, /阅读时长（分钟） 超出允许的范围/],
+      [{ defaults: { durationMax: 60 } }, /阅读时长上限（分钟）（60）不能小于阅读时长（68 分钟）/],
+      [{ defaults: { duration: 30, durationMax: 20 } }, /阅读时长上限（分钟）（20）不能小于阅读时长（30 分钟）/],
       [{ defaults: { selection: 9 } }, /选书方式 只能是/],
       [{ defaults: { dataDir: "/etc" } }, /未知的配置项：dataDir/],
       [{ defaults: { webhookUrl: "ftp://hook" } }, /Webhook 地址必须是以 http:\/\/ 或 https:\/\/ 开头的地址/],
@@ -123,6 +125,16 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
       assert.ok(!(key in effective), `${key} 不应出现在接口中`);
     }
     assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: "abc" } })).status, 400);
+
+    // 阅读时长上限：账号填的上限与实际的阅读时长（这里继承全局默认 68）比较；上一层的上限比账号的阅读时长小时照常保存，运行时固定按阅读时长读
+    const lowMax = await panel.call("PATCH", "api/accounts/me", { overrides: { durationMax: 50 } });
+    assert.strictEqual(lowMax.status, 400);
+    assert.match(lowMax.json.message, /不能小于阅读时长（68 分钟）/);
+    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: 60, durationMax: 80 } })).status, 200);
+    await panel.call("PATCH", "api/settings", { defaults: { durationMax: 70 } });
+    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: 90, durationMax: null } })).status, 200);
+    await panel.call("PATCH", "api/settings", { defaults: { durationMax: null } });
+    await panel.call("PATCH", "api/accounts/me", { overrides: { duration: null } });
 
     await panel.call("PATCH", "api/accounts/me", { overrides: { speed: null } });
     assert.strictEqual((await panel.call("GET", "api/accounts/me")).json.effective.speed, "normal");

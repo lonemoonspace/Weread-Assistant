@@ -1,4 +1,5 @@
 const { normalizeSeleniumUrl } = require("../shared/selenium");
+const { DURATION_JITTER_MIGRATION, convertDurationJitter } = require("./config");
 const { passwordLoginState } = require("./http/session");
 
 // 0.1.x 的 docker-compose.yml 经 SELENIUM_URL 把这个地址写入了全局默认配置。新版改用内置浏览器、去掉了 selenium 服务，
@@ -48,6 +49,21 @@ async function dropProfileName(store) {
   });
 }
 
+// 0.6.1 之后把配置项 durationJitter（阅读时长随机增加）换成阅读时长上限 durationMax，按原来的范围换算，只做一次
+async function migrateDurationJitter(store) {
+  if (store.get().migrations.includes(DURATION_JITTER_MIGRATION)) {
+    return;
+  }
+  let changed = 0;
+  await store.update((next) => {
+    changed = convertDurationJitter(next.defaults, next.accounts.map((account) => account.overrides));
+    next.migrations.push(DURATION_JITTER_MIGRATION);
+  });
+  if (changed > 0) {
+    console.info("已把“时长随机增加”换成“阅读时长上限”（上限 = 阅读时长 + 原来的随机增加分钟数），每次阅读的时长范围不变");
+  }
+}
+
 // 设置中关闭了密码登录、实际仍然允许时提示原因；PANEL_FORCE_PASSWORD_LOGIN 用完后应删掉
 function warnPasswordLogin(store, passkeys, forced) {
   const state = passwordLoginState(store, passkeys, forced);
@@ -75,6 +91,7 @@ function warnUnusablePasskeys(store, passkeys) {
 
 module.exports = {
   dropProfileName,
+  migrateDurationJitter,
   migrateLegacySeleniumUrl,
   warnPasswordLogin,
   warnUnusablePasskeys,

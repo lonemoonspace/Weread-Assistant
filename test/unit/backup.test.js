@@ -91,6 +91,42 @@ describe("配置备份", () => {
     assert.equal(preview.invalid.filter((item) => item.item.startsWith("账号")).length, 2);
   });
 
+  it("旧版备份中的“时长随机增加”换成阅读时长上限，导入时不报未知配置项", async () => {
+    const backup = await openBackup({
+      format: "weread-assistant-backup",
+      formatVersion: 1,
+      defaults: { duration: 30, durationJitter: 10 },
+      accounts: [{ id: "me", name: "小明", overrides: { duration: 60 } }],
+    });
+    assert.deepEqual(backup.defaults, { duration: 30, durationMax: 40 });
+    assert.deepEqual(backup.accounts[0].overrides, { duration: 60, durationMax: 70 });
+    const { preview, next } = planImport(data(), backup, { accounts: "replace" });
+    assert.deepEqual(preview.invalid, []);
+    assert.equal(next.defaults.durationMax, 40);
+    assert.equal(next.accounts[0].overrides.durationMax, 70);
+  });
+
+  it("导入时与面板保存一样检查阅读时长上限：小于这一层实际的阅读时长时记为无效、不导入", async () => {
+    const backup = await openBackup({
+      format: "weread-assistant-backup",
+      formatVersion: 1,
+      defaults: { duration: 60, durationMax: 30 },
+      accounts: [
+        { id: "low", name: "上限太小", overrides: { durationMax: 50 } },
+        { id: "ok", name: "正常", overrides: { duration: 40, durationMax: 45 } },
+      ],
+    });
+    const { preview, next } = planImport(data(), backup, { accounts: "replace" });
+    assert.deepEqual(next.defaults, { duration: 60, barkKey: "bark-secret-123" });
+    assert.deepEqual(next.accounts.find((account) => account.id === "low").overrides, {});
+    assert.deepEqual(next.accounts.find((account) => account.id === "ok").overrides, { duration: 40, durationMax: 45 });
+    assert.deepEqual(
+      preview.invalid.map((item) => item.item),
+      ["全局默认配置 · durationMax", "账号 low 的配置 · durationMax"]
+    );
+    assert.match(preview.invalid[1].reason, /（50）不能小于阅读时长（60 分钟）/);
+  });
+
   it("外层写着包含密钥、加密部分却被删掉时，按不含密钥处理，保留现有的密钥", async () => {
     const backup = await buildBackup(data(), { dataDir: dir, includeSecrets: true, passphrase: "pass-phrase-1" });
     const stripped = await openBackup({ ...backup, sealed: null, secretsIncluded: true });

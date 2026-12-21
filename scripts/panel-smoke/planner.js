@@ -258,11 +258,11 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     await until(() => !panel.runner.isActive("slow-i"));
   });
 
-  await scenario("随机延后：规则带 jitterMinutes 时到点后延后加入队列，待办写入 planner.json；阅读时长随机增加只增不减", async () => {
+  await scenario("随机延后：规则带 jitterMinutes 时到点后延后加入队列，待办写入 planner.json；阅读时长在下限与上限之间随机", async () => {
     const options = plannerOptions({ random: () => 0.99 });
     const panel = await startAuthed({ planner: options });
     await panel.call("POST", "api/accounts", { id: "goal-k" });
-    await panel.call("PATCH", "api/accounts/goal-k", { overrides: { duration: 2, durationJitter: 3 } });
+    await panel.call("PATCH", "api/accounts/goal-k", { overrides: { duration: 2, durationMax: 5 } });
     panel.planner.fireSchedule("goal-k", { ...RULE, jitterMinutes: 2 });
     const [pending] = panel.planner.accountStatus("goal-k").pending;
     assert.strictEqual(pending.kind, "schedule");
@@ -276,12 +276,13 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     const [run] = await settle(panel, "goal-k", 1);
     assert.deepStrictEqual([run.trigger, run.scheduleId, run.delayedMinutes], ["schedule", "r1", 2]);
     assert.ok(run.plannedMinutes >= 2 && run.plannedMinutes <= 5, `计划时长 ${run.plannedMinutes}`);
+    assert.match(runLog(panel, run), /本次阅读时长在 2–5 分钟之间随机取 \d 分钟/);
 
-    // 按计划器给出的分钟数读的运行（重试、补跑、恢复）不再随机增加，日志中也不出现随机增加
+    // 按计划器给出的分钟数读的运行（重试、补跑、恢复）不再随机，日志中也不出现随机
     panel.runner.enqueue("goal-k", { mode: "read", trigger: "retry", minutes: 1, attempt: 2, originRunId: run.id });
     const [, retried] = await settle(panel, "goal-k", 2);
     assert.strictEqual(retried.plannedMinutes, 1);
-    assert.doesNotMatch(runLog(panel, retried), /随机增加/);
+    assert.doesNotMatch(runLog(panel, retried), /随机取/);
   });
 
   await scenario("每日目标：到检查时间后补跑差额；补跑不跨过 23:57，每天最多 3 次；扫码超时后等重新登录再补跑；接口校验", async () => {
