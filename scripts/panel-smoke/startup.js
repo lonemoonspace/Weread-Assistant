@@ -93,6 +93,15 @@ module.exports = async function startupScenarios({ scenario, start, login, start
     const effective = (await panel.call("GET", "api/accounts/own")).json.effective;
     assert.deepStrictEqual([effective.duration, effective.durationMax, "durationJitter" in effective], [60, 70, false]);
     await panel.close();
+
+    // 迁移只做一次：之后手工写回的旧字段不再换算（运行时忽略），已有的上限也不被改动
+    const edited = JSON.parse(fs.readFileSync(file, "utf8"));
+    edited.defaults.durationJitter = 5;
+    fs.writeFileSync(file, JSON.stringify(edited), { mode: 0o600 });
+    await (await start({ dataDir })).close();
+    const again = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepStrictEqual(again.defaults, { duration: "30", durationMax: 40, durationJitter: 5 });
+    assert.strictEqual(again.migrations.filter((name) => name === "duration-jitter-to-max").length, 1);
   });
 
   await scenario("panel.json 修改前保存上一版；损坏时备份损坏文件并从上一版恢复，上一版也不可用时拒绝启动", async () => {

@@ -1,5 +1,5 @@
 const { normalizeSeleniumUrl } = require("../shared/selenium");
-const { convertDurationJitter } = require("./config");
+const { DURATION_JITTER_MIGRATION, convertDurationJitter } = require("./config");
 const { passwordLoginState } = require("./http/session");
 
 // 0.1.x 的 docker-compose.yml 经 SELENIUM_URL 把这个地址写入了全局默认配置。新版改用内置浏览器、去掉了 selenium 服务，
@@ -50,8 +50,6 @@ async function dropProfileName(store) {
 }
 
 // 0.6.1 之后把配置项 durationJitter（阅读时长随机增加）换成阅读时长上限 durationMax，按原来的范围换算，只做一次
-const DURATION_JITTER_MIGRATION = "duration-jitter-to-max";
-
 async function migrateDurationJitter(store) {
   if (store.get().migrations.includes(DURATION_JITTER_MIGRATION)) {
     return;

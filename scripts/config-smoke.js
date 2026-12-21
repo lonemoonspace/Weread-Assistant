@@ -56,6 +56,14 @@ const scenarios = [
     assert.strictEqual(resolveConfig({ duration: "1440" }).duration, 1440);
   }],
 
+  ["阅读时长上限在 0–1440 分钟之间，默认 0（不随机）", () => {
+    assert.strictEqual(resolveConfig({}).durationMax, 0);
+    rejects(() => resolveConfig({ durationMax: "-1" }), /阅读时长上限（分钟） 必须在 0–1440 之间：-1/);
+    rejects(() => resolveConfig({ durationMax: "1441" }), /阅读时长上限（分钟） 必须在 0–1440 之间/);
+    assert.strictEqual(resolveConfig({ durationMax: "0" }).durationMax, 0);
+    assert.strictEqual(resolveConfig({ durationMax: "1440" }).durationMax, 1440);
+  }],
+
   ["超出安全整数范围的值报错，不会变成 Infinity", () => {
     rejects(() => resolveConfig({ duration: "9".repeat(400) }), /阅读时长（分钟） 超出允许的范围/);
     rejects(() => resolveConfig({ emailPort: "9007199254740993" }), /SMTP 端口 超出允许的范围/);
@@ -186,7 +194,9 @@ const scenarios = [
       const store = createStore(dataDir);
       await store.update((data) => {
         data.defaults.barkKey = "bark-secret-123";
-        data.accounts.push({ id: "me", name: "小明", enabled: true, createdAt: new Date().toISOString(), overrides: { speed: "fast" } });
+        // 升级前的旧配置项，还没有启动过面板（没有执行启动迁移）
+        Object.assign(data.defaults, { duration: 30, durationJitter: 10 });
+        data.accounts.push({ id: "me", name: "小明", enabled: true, createdAt: new Date().toISOString(), overrides: { speed: "fast", duration: 60 } });
       });
       const panelJson = fs.readFileSync(path.join(dataDir, "panel.json"), "utf8");
 
@@ -198,6 +208,8 @@ const scenarios = [
       const text = fs.readFileSync(out, "utf8");
       assert.ok(!text.includes("bark-secret-123"));
       assert.strictEqual(JSON.parse(text).accounts[0].overrides.speed, "fast");
+      assert.deepStrictEqual(JSON.parse(text).defaults, { duration: 30, durationMax: 40 }, "旧的时长随机增加在内存中换算为上限");
+      assert.deepStrictEqual(JSON.parse(text).accounts[0].overrides, { speed: "fast", duration: 60, durationMax: 70 });
 
       const stdout = runCli(["export", "--out", "-"], { PANEL_DATA_DIR: dataDir });
       assert.strictEqual(JSON.parse(stdout.stdout).format, "weread-assistant-backup");

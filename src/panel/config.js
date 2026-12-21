@@ -251,6 +251,19 @@ function convertDurationJitter(defaults, overridesList) {
   return changed;
 }
 
+// 启动迁移的名称（记录在 panel.json 的 migrations 中）
+const DURATION_JITTER_MIGRATION = "duration-jitter-to-max";
+
+// 命令行只读打开面板数据（run、export）时不执行启动迁移：还没迁移过的数据在内存中换算一份，不写回文件
+function withDurationJitterConverted(data) {
+  if (data.migrations.includes(DURATION_JITTER_MIGRATION)) {
+    return data;
+  }
+  const copy = JSON.parse(JSON.stringify(data));
+  convertDurationJitter(copy.defaults, copy.accounts.map((account) => account.overrides));
+  return copy;
+}
+
 // 账号 ID 在拼接路径前再校验一次，手工写入 panel.json 的 ID 不会指向数据目录之外
 function accountDataDir(panelDataDir, accountId) {
   if (!ACCOUNT_ID_PATTERN.test(accountId)) {
@@ -277,6 +290,7 @@ function publicEffectiveConfig(config) {
 module.exports = {
   SECRET_MASK,
   ACCOUNT_ID_PATTERN,
+  DURATION_JITTER_MIGRATION,
   accountDataDir,
   applyConfigPatch,
   checkDurationRange,
@@ -287,4 +301,5 @@ module.exports = {
   publicEffectiveConfig,
   publicSchema,
   resolveAccountConfig,
+  withDurationJitterConverted,
 };
