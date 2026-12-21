@@ -1,5 +1,5 @@
 const { normalizeSeleniumUrl } = require("../shared/selenium");
-const { DURATION_JITTER_MIGRATION, convertDurationJitter } = require("./config");
+const { LEGACY_DURATION_MIGRATION, moveLegacyDuration } = require("./legacy-duration");
 const { passwordLoginState } = require("./http/session");
 
 // 0.1.x 的 docker-compose.yml 经 SELENIUM_URL 把这个地址写入了全局默认配置。新版改用内置浏览器、去掉了 selenium 服务，
@@ -49,18 +49,19 @@ async function dropProfileName(store) {
   });
 }
 
-// 0.6.1 之后把配置项 durationJitter（阅读时长随机增加）换成阅读时长上限 durationMax，按原来的范围换算，只做一次
-async function migrateDurationJitter(store) {
-  if (store.get().migrations.includes(DURATION_JITTER_MIGRATION)) {
+// 0.6.2 之后阅读时长不再是运行配置：把旧的 duration / durationMax / durationJitter 按每个账号实际生效的值
+// 换算到它的调度规则上（每条规则的 minutes / maxMinutes），再删除这些字段。只做一次
+async function migrateLegacyDuration(store) {
+  if (store.get().migrations.includes(LEGACY_DURATION_MIGRATION)) {
     return;
   }
   let changed = 0;
   await store.update((next) => {
-    changed = convertDurationJitter(next.defaults, next.accounts.map((account) => account.overrides));
-    next.migrations.push(DURATION_JITTER_MIGRATION);
+    changed = moveLegacyDuration(next.defaults, next.accounts);
+    next.migrations.push(LEGACY_DURATION_MIGRATION);
   });
   if (changed > 0) {
-    console.info("已把“时长随机增加”换成“阅读时长上限”（上限 = 阅读时长 + 原来的随机增加分钟数），每次阅读的时长范围不变");
+    console.info("阅读时长已从运行配置移到各账号的调度规则（每条规则的“每次读”分钟数），原来的时长与随机范围不变");
   }
 }
 
@@ -91,7 +92,7 @@ function warnUnusablePasskeys(store, passkeys) {
 
 module.exports = {
   dropProfileName,
-  migrateDurationJitter,
+  migrateLegacyDuration,
   migrateLegacySeleniumUrl,
   warnPasswordLogin,
   warnUnusablePasskeys,

@@ -18,7 +18,7 @@
 
 | 模式 | 入口 | 行为 |
 | --- | --- | --- |
-| 阅读（默认） | 面板中“立即运行”、定时触发，或 `node src/cli.js run --account <id>` | 登录后选书并按阅读时长（`duration`）阅读 |
+| 阅读（默认） | 面板中“立即运行”、定时触发，或 `node src/cli.js run --account <id>` | 登录后选书并按阅读时长（`duration`）阅读；面板按这次运行定下的分钟数填入（见 `docs/panel.md`“每次读多少分钟”），命令行用 `--minutes` |
 | 仅登录 | 面板中“仅登录”，或 `node src/cli.js run --account <id> --login-only` | 登录并保存 cookies 后结束，用于刷新登录态 |
 
 两种模式也可以在面板中触发，由面板 fork 阅读子进程执行，见下文与 `docs/panel.md`“运行队列”。

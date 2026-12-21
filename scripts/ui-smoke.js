@@ -416,7 +416,7 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".live-status", "成功");
   await h.imagesLoaded(".screenshot img");
   await h.waitText("pre.log", "运行结束：成功");
-  await h.waitText("pre.log", "加入队列：手动触发，阅读");
+  await h.waitText("pre.log", "加入队列：手动触发（读 30 分钟），阅读");
   await h.shot("05-live-done");
   step("实时：立即运行后显示状态、最新截图与实时日志，结束后显示结果");
 
@@ -606,11 +606,16 @@ async function desktop(env, h, driver, results) {
   const rules = await driver.findElements(By.css(".schedule-rule"));
   assert.strictEqual(rules.length, 3);
   await h.type(await rules[2].findElement(By.css("input")), "07:30");
+  // 每次读的分钟数分最少、最多两个框
+  await h.type(await rules[2].findElement(By.css("input[aria-label='每次最少读（分钟）']")), "20");
+  await h.type(await rules[2].findElement(By.css("input[aria-label='每次最多读（分钟）']")), "40");
   await h.clickButton("预览运行时间");
-  await h.waitText(".schedule-rule", "每天 07:30：接下来");
+  await h.waitText(".schedule-rule", "每天 07:30，每次读 20–40 分钟：接下来");
   await h.clickButton("保存");
   await h.waitText(".notice", "调度已保存");
-  assert.strictEqual((await call("GET", "api/accounts/ok-1/schedules")).schedules.length, 3);
+  const savedRules = (await call("GET", "api/accounts/ok-1/schedules")).schedules;
+  assert.strictEqual(savedRules.length, 3);
+  assert.deepStrictEqual([savedRules[2].minutes, savedRules[2].maxMinutes], [20, 40]);
   await h.shot("10-schedules");
   // 有未保存的修改时离开需要确认：取消则留在调度页，确认后离开且不保存
   const edited = (await driver.findElements(By.css(".schedule-rule")))[2];
@@ -646,8 +651,9 @@ async function desktop(env, h, driver, results) {
   await h.go("#/accounts/ok-1/schedules");
   await h.waitText(".split-card", "分段阅读");
   const splitCard = await driver.findElement(By.css(".split-card"));
-  const [splitMinutes, minSegment, maxSegment] = await splitCard.findElements(By.css("input[type=number]"));
+  const [splitMinutes, splitMaxMinutes, minSegment, maxSegment] = await splitCard.findElements(By.css("input[type=number]"));
   await h.type(splitMinutes, "50");
+  await h.type(splitMaxMinutes, "50");
   await h.type(minSegment, "20");
   await h.type(maxSegment, "20");
   // 每段固定 20 分钟、每天 50 分钟：提前说明最后一段更短
@@ -672,24 +678,26 @@ async function desktop(env, h, driver, results) {
   step("分段阅读：在调度页填写并保存，固定段长时提示最后一段更短，可以清除");
 
   await h.go("#/accounts/ok-1/config");
-  const duration = await h.field("阅读时长（分钟）");
-  await h.waitText(".config-form", "继承：10");
-  await h.click(await duration.findElement(By.css(".override-toggle input")));
-  const durationInput = await duration.findElement(By.css("input[type=number]"));
-  await h.type(durationInput, "30");
+  await h.waitText(".config-form", "继承：15");
+  const loginTimeout = await h.field("等待扫码时长（分钟）");
+  // 阅读时长在调度页按次填写，运行配置里不再有这一项
+  assert.strictEqual((await driver.findElements(By.xpath("//*[contains(text(), '阅读时长（分钟）')]"))).length, 0);
+  await h.click(await loginTimeout.findElement(By.css(".override-toggle input")));
+  const loginTimeoutInput = await loginTimeout.findElement(By.css("input[type=number]"));
+  await h.type(loginTimeoutInput, "30");
   // 尚未保存时其他账号的运行状态变化会刷新账号列表，不应清掉正在编辑的输入
   await call("POST", "api/accounts/slow-1/runs", {});
   await driver.sleep(1000);
   await call("POST", "api/accounts/slow-1/stop");
   await driver.sleep(1000);
-  assert.strictEqual(await durationInput.getAttribute("value"), "30", "账号列表刷新后应保留未保存的输入");
+  assert.strictEqual(await loginTimeoutInput.getAttribute("value"), "30", "账号列表刷新后应保留未保存的输入");
   await h.clickButton("保存配置");
   await h.waitText(".notice", "运行配置已保存");
-  assert.strictEqual((await call("GET", "api/accounts/ok-1")).account.overrides.duration, 30);
+  assert.strictEqual((await call("GET", "api/accounts/ok-1")).account.overrides.loginTimeout, 30);
   await h.clickButton("发送测试通知");
   await h.waitText(".test-notification", "没有配置任何通知渠道");
   await h.shot("11-config");
-  step("配置：单独设置阅读时长，其他账号运行时未保存的输入不丢失；保存后发送测试通知显示结果");
+  step("配置：没有阅读时长；单独设置等待扫码时长，其他账号运行时未保存的输入不丢失；保存后发送测试通知显示结果");
 
   // 手工输入不完整的百分号编码时显示“页面不存在”，不是空白页
   await h.open(base, "#%");
@@ -710,15 +718,15 @@ async function desktop(env, h, driver, results) {
   await h.waitText(".notice", "面板设置已保存");
   const saved = (await call("GET", "api/settings")).settings;
   assert.deepStrictEqual([saved.maxConcurrentRuns, saved.vncUrl], [2, "http://192.168.1.10:7900/?autoconnect=1&view_only=1"]);
-  const globalDuration = await h.field("阅读时长（分钟）");
-  await h.type(await globalDuration.findElement(By.css("input")), "68");
+  const globalLoginTimeout = await h.field("等待扫码时长（分钟）");
+  await h.type(await globalLoginTimeout.findElement(By.css("input")), "68");
   await h.openGroup("Bark 推送");
   const bark = await h.field("Bark Key");
   await h.type(await bark.findElement(By.css("input")), "ui-secret-key");
   await h.clickButton("保存配置");
   await h.waitText(".notice", "全局默认配置已保存");
   const settings = await call("GET", "api/settings");
-  assert.deepStrictEqual([settings.defaults.duration, settings.defaults.barkKey], [68, "••••••"]);
+  assert.deepStrictEqual([settings.defaults.loginTimeout, settings.defaults.barkKey], [68, "••••••"]);
   await h.waitText(".config-form", "已设置，留空不修改", 5000).catch(async () => {
     const placeholder = await (await h.field("Bark Key")).findElement(By.css("input")).getAttribute("placeholder");
     assert.strictEqual(placeholder, "已设置，留空不修改");

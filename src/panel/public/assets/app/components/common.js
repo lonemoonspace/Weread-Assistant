@@ -1,8 +1,8 @@
 import qrcode from "../../vendor/qrcode.mjs";
-import { computed, ref } from "../../vendor/vue.esm-browser.prod.js";
+import { computed, ref, watch } from "../../vendor/vue.esm-browser.prod.js";
 import { apiUrl } from "../api.js";
 import { ACTIVE_STATUSES, STATUS_LABELS } from "../format.js";
-import { startRun, state, stopRun } from "../store.js";
+import { notify, startRun, state, stopRun } from "../store.js";
 
 export const StatusBadge = {
   props: { status: String },
@@ -71,18 +71,58 @@ export const QrLogin = {
     </div>`,
 };
 
-// 立即运行 / 仅登录 / 停止
+// 立即运行时读多少分钟：按账号记在浏览器中，下次打开时沿用上次填的值
+const DEFAULT_RUN_MINUTES = 30;
+const runMinutesKey = (accountId) => `wa-run-minutes:${accountId}`;
+function loadRunMinutes(accountId) {
+  try {
+    const value = Number(localStorage.getItem(runMinutesKey(accountId)));
+    return Number.isInteger(value) && value >= 1 && value <= 1440 ? value : DEFAULT_RUN_MINUTES;
+  } catch (_) {
+    return DEFAULT_RUN_MINUTES;
+  }
+}
+function saveRunMinutes(accountId, minutes) {
+  try {
+    localStorage.setItem(runMinutesKey(accountId), String(minutes));
+  } catch (_) {
+    // 浏览器禁用了本地存储时只是记不住
+  }
+}
+
+// 立即运行（填写读多少分钟）/ 仅登录 / 停止
 export const RunButtons = {
   props: { account: Object },
   setup(props) {
     const run = computed(() => state.runs[props.account.id]);
     const active = computed(() => run.value && ACTIVE_STATUSES.includes(run.value.status));
     const busy = computed(() => Boolean(state.pending[props.account.id]));
+    const minutes = ref(loadRunMinutes(props.account.id));
+    watch(
+      () => props.account.id,
+      (id) => {
+        minutes.value = loadRunMinutes(id);
+      }
+    );
+    function start(mode) {
+      if (mode === "read") {
+        const value = Number(minutes.value);
+        if (!Number.isInteger(value) || value < 1 || value > 1440) {
+          notify("读多少分钟需要填 1–1440 的整数", "error");
+          return;
+        }
+        saveRunMinutes(props.account.id, value);
+        startRun(props.account.id, mode, value);
+        return;
+      }
+      startRun(props.account.id, mode);
+    }
     return {
       run,
       active,
       busy,
-      start: (mode) => startRun(props.account.id, mode),
+      minutes,
+      start,
       stop: () => stopRun(props.account.id),
     };
   },
@@ -94,6 +134,11 @@ export const RunButtons = {
         </button>
       </template>
       <template v-else>
+        <label class="run-minutes">
+          读
+          <input type="number" min="1" max="1440" aria-label="这次读多少分钟" v-model.number="minutes" @keydown.enter.prevent="start('read')">
+          分钟
+        </label>
         <button type="button" :disabled="!account.enabled || busy" @click="start('read')">立即运行</button>
         <button type="button" class="secondary" :disabled="!account.enabled || busy" @click="start('login')">仅登录</button>
       </template>

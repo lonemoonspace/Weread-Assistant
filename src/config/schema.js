@@ -17,25 +17,14 @@ const CONFIG_GROUPS = [
 
 const CONFIG_SCHEMA = [
   {
+    // 本次读多少分钟：由面板按每次运行设置（调度规则的分钟数、手动运行时填写的分钟数），不在表单中出现，见 src/panel/config.js
     key: "duration",
     type: "integer",
     group: "reading",
     label: "阅读时长（分钟）",
-    description: "每次阅读的分钟数；设置了阅读时长上限时为最短时长。",
     min: 1,
     max: 1440,
-    default: 10,
-  },
-  {
-    key: "durationMax",
-    type: "integer",
-    group: "reading",
-    label: "阅读时长上限（分钟）",
-    description:
-      "填写后每次阅读在“阅读时长”与上限之间随机取一个分钟数，例如阅读时长 160、上限 200。为 0 或不大于阅读时长时固定按阅读时长读。重试、补跑与恢复按剩余分钟读，不再随机。",
-    min: 0,
-    max: 1440,
-    default: 0,
+    default: 30,
   },
   {
     key: "speed",

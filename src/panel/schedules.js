@@ -7,12 +7,18 @@ const { badRequest } = require("./errors");
 //   { id, type: "interval", hours: 6, minute: 0, enabled }         每 N 小时（N 为 24 的约数，从 0 点起算）
 //   { id, type: "cron", expression: "30 6 * * 1-5", enabled }      5 段 cron 表达式（分 时 日 月 周）
 // 各类规则都可以带 jitterMinutes（1–30）：到点后随机延后 0 到该值分钟再加入队列，只往后不提前；为 0 时不保存这个字段
+// 每次读多少分钟：minutes（1–1440，不提交时为 DEFAULT_RUN_MINUTES）与可选的 maxMinutes（大于 minutes 时每次在两者之间随机，
+// 不大于时不保存这个字段）
 const SCHEDULE_TYPES = ["daily", "interval", "cron"];
 const INTERVAL_HOURS = [1, 2, 3, 4, 6, 8, 12];
 const MAX_SCHEDULES = 10;
 const MAX_DAILY_TIMES = 24;
 const PREVIEW_COUNT = 5;
 const MAX_JITTER_MINUTES = 30;
+// 每次阅读的分钟数上限，与子进程校验的阅读时长一致
+const MAX_RUN_MINUTES = 1440;
+// 调度规则没有写分钟数、手动运行没有提交分钟数时读多久
+const DEFAULT_RUN_MINUTES = 30;
 const SCHEDULE_ID_PATTERN = /^[a-z0-9]{1,16}$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -40,7 +46,7 @@ function normalizeSchedule(raw, prefix) {
   if (!SCHEDULE_TYPES.includes(raw.type)) {
     throw badRequest(`${prefix}的类型只能是 ${SCHEDULE_TYPES.join("、")}：${raw.type}`);
   }
-  const allowed = new Set(["id", "type", "enabled", "jitterMinutes", ...FIELDS_BY_TYPE[raw.type]]);
+  const allowed = new Set(["id", "type", "enabled", "jitterMinutes", "minutes", "maxMinutes", ...FIELDS_BY_TYPE[raw.type]]);
   const unknown = Object.keys(raw).filter((key) => !allowed.has(key));
   if (unknown.length > 0) {
     throw badRequest(`${prefix}包含不支持的字段：${unknown.join(", ")}`);
@@ -98,9 +104,51 @@ function normalizeSchedule(raw, prefix) {
     rule.jitterMinutes = jitter;
   }
 
+  Object.assign(rule, normalizeMinutesRange(raw, prefix));
+
   rule.enabled = raw.enabled !== false;
   return rule;
 }
+
+// 每次读的分钟数范围 { minutes, maxMinutes? }：调度规则与手动运行共用。minutes 不提交时为 DEFAULT_RUN_MINUTES；
+// maxMinutes 不提交、为 null 或不大于 minutes 时不随机（不返回这个字段），小于 minutes 时报错
+function normalizeMinutesRange(raw, prefix) {
+  const minutes = raw.minutes === undefined || raw.minutes === null ? DEFAULT_RUN_MINUTES : raw.minutes;
+  if (!isIntegerIn(minutes, 1, MAX_RUN_MINUTES)) {
+    throw badRequest(`${prefix}每次读的分钟数必须是 1–${MAX_RUN_MINUTES} 的整数：${raw.minutes}`);
+  }
+  const result = { minutes };
+  if (raw.maxMinutes !== undefined && raw.maxMinutes !== null) {
+    if (!isIntegerIn(raw.maxMinutes, 1, MAX_RUN_MINUTES)) {
+      throw badRequest(`${prefix}每次最多读的分钟数必须是 1–${MAX_RUN_MINUTES} 的整数：${raw.maxMinutes}`);
+    }
+    if (raw.maxMinutes < minutes) {
+      throw badRequest(`${prefix}每次最多读的分钟数（${raw.maxMinutes}）不能小于最少（${minutes}）`);
+    }
+    if (raw.maxMinutes > minutes) {
+      result.maxMinutes = raw.maxMinutes;
+    }
+  }
+  return result;
+}
+
+// 规则每次读的分钟数范围 { min, max }；手工写入的无效值按默认处理
+function minutesRangeOf(rule) {
+  const min = rule && isIntegerIn(rule.minutes, 1, MAX_RUN_MINUTES) ? rule.minutes : DEFAULT_RUN_MINUTES;
+  const max = rule && isIntegerIn(rule.maxMinutes, min, MAX_RUN_MINUTES) ? rule.maxMinutes : min;
+  return { min, max };
+}
+
+// 按规则定这次读多少分钟：{ minutes, minutesRange }，有上限时在范围内随机，minutesRange 为 { min, max }（否则为 null）
+function drawMinutes(rule, random = Math.random) {
+  const range = minutesRangeOf(rule);
+  if (range.max === range.min) {
+    return { minutes: range.min, minutesRange: null };
+  }
+  return { minutes: range.min + Math.floor(random() * (range.max - range.min + 1)), minutesRange: range };
+}
+
+const describeMinutes = ({ min, max }) => (max > min ? `${min}–${max}` : `${min}`);
 
 // 校验整组规则；没有 ID 或 ID 重复的规则分配新 ID
 function normalizeSchedules(list) {
@@ -143,14 +191,14 @@ function jitterOf(rule) {
 }
 
 function describeSchedule(rule) {
-  const jitter = jitterOf(rule) > 0 ? `，随机延后 0–${rule.jitterMinutes} 分钟` : "";
+  const suffix = `，每次读 ${describeMinutes(minutesRangeOf(rule))} 分钟${jitterOf(rule) > 0 ? `，随机延后 0–${rule.jitterMinutes} 分钟` : ""}`;
   if (rule.type === "daily") {
-    return `每天 ${rule.times.join("、")}${jitter}`;
+    return `每天 ${rule.times.join("、")}${suffix}`;
   }
   if (rule.type === "interval") {
-    return `每 ${rule.hours} 小时（从 00:${pad2(rule.minute)} 起）${jitter}`;
+    return `每 ${rule.hours} 小时（从 00:${pad2(rule.minute)} 起）${suffix}`;
   }
-  return `cron ${rule.expression}${jitter}`;
+  return `cron ${rule.expression}${suffix}`;
 }
 
 // 规则接下来的触发时间（ISO 字符串，升序）；规则无效时返回空数组
@@ -215,15 +263,21 @@ function publicSchedule(rule, timezone, from = new Date()) {
 }
 
 module.exports = {
+  DEFAULT_RUN_MINUTES,
   INTERVAL_HOURS,
+  MAX_RUN_MINUTES,
   MAX_JITTER_MINUTES,
   MAX_SCHEDULES,
   TIME_PATTERN,
+  describeMinutes,
   describeSchedule,
+  drawMinutes,
   jitterOf,
+  minutesRangeOf,
   nextRunAt,
   nextRunInfo,
   nextRuns,
+  normalizeMinutesRange,
   normalizeSchedules,
   publicSchedule,
   schedulePatterns,

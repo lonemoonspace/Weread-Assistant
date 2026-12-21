@@ -36,14 +36,17 @@ function runRoutes({ dataDir, store, runner }) {
     res.json({ runs: runner.list({ withLog: true }) });
   });
 
-  // { mode?: "read" | "login" }：立即运行（默认阅读）或仅登录；加入队列后返回 202
+  // { mode?: "read" | "login", minutes? }：立即运行（默认阅读）或仅登录；加入队列后返回 202。
+  // minutes 为这次读多少分钟（1–1440，不提交时 30），仅登录时忽略
   router.post("/accounts/:id/runs", (req, res) => {
     const body = req.body === undefined ? {} : requireObject(req.body);
-    const unknown = Object.keys(body).filter((key) => key !== "mode");
+    const unknown = Object.keys(body).filter((key) => key !== "mode" && key !== "minutes");
     if (unknown.length > 0) {
       throw badRequest(`未知的字段：${unknown.join(", ")}`);
     }
-    const run = runner.enqueue(req.params.id, { mode: body.mode === undefined ? "read" : body.mode });
+    const mode = body.mode === undefined ? "read" : body.mode;
+    const minutes = mode === "read" && body.minutes !== undefined && body.minutes !== null ? body.minutes : null;
+    const run = runner.enqueue(req.params.id, { mode, minutes });
     res.status(202).json({ run });
   });
 

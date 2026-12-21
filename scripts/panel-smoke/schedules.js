@@ -48,8 +48,8 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
       "2026-10-18T22:30:00.000Z",
       "2026-10-19T22:30:00.000Z",
     ]);
-    assert.strictEqual(describeSchedule(daily), "每天 06:00、18:30");
-    assert.strictEqual(describeSchedule(interval), "每 6 小时（从 00:30 起）");
+    assert.strictEqual(describeSchedule(daily), "每天 06:00、18:30，每次读 30 分钟");
+    assert.strictEqual(describeSchedule(interval), "每 6 小时（从 00:30 起），每次读 30 分钟");
   });
 
   await scenario("调度接口：校验规则、保存后返回接下来的触发时间、预览不保存", async () => {
@@ -72,6 +72,8 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
       [{ type: "daily", times: ["06:00"], extra: 1 }, /不支持的字段：extra/],
       [{ type: "daily", times: ["06:00"], enabled: "yes" }, /enabled 必须是 true 或 false/],
       [{ type: "daily", times: ["06:00"], id: "Bad ID" }, /ID 只能包含小写字母与数字/],
+      [{ type: "daily", times: ["06:00"], minutes: 0 }, /每次读的分钟数必须是 1–1440 的整数/],
+      [{ type: "daily", times: ["06:00"], minutes: 200, maxMinutes: 160 }, /每次最多读的分钟数（160）不能小于最少（200）/],
     ];
     for (const [rule, pattern] of invalid) {
       const res = await put([{ type: "daily", times: ["07:00"] }, rule]);
@@ -85,7 +87,7 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
     assert.deepStrictEqual((await panel.call("GET", "api/accounts/me/schedules")).json.schedules, [], "校验失败时不保存");
 
     const saved = await put([
-      { id: "morning", type: "daily", times: ["06:00"] },
+      { id: "morning", type: "daily", times: ["06:00"], minutes: 160, maxMinutes: 200 },
       { type: "interval", hours: 8, minute: 15, enabled: false },
       { id: "morning", type: "cron", expression: "0 12 * * *" },
     ]);
@@ -94,7 +96,8 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
     const [morning, off, noon] = saved.json.schedules;
     assert.strictEqual(morning.id, "morning", "保留提交的 ID");
     assert.ok(noon.id !== "morning" && /^[0-9a-f]{6}$/.test(noon.id), "重复的 ID 重新分配");
-    assert.strictEqual(morning.description, "每天 06:00");
+    assert.strictEqual(morning.description, "每天 06:00，每次读 160–200 分钟");
+    assert.deepStrictEqual([morning.minutes, morning.maxMinutes, off.minutes, "maxMinutes" in off], [160, 200, 30, false]);
     assert.strictEqual(morning.nextRuns.length, 5);
     assert.ok(morning.nextRuns.every((time) => new Date(time).getUTCHours() === 22 && Date.parse(time) > Date.now()));
     assert.deepStrictEqual(off.nextRuns, [], "停用的规则没有触发时间");
@@ -181,11 +184,11 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
 
     const started = await nextRun(panel, (run) => run.accountId === "slow-1" && run.status === "reading", 5000);
     assert.deepStrictEqual([started.trigger, started.scheduleId], ["schedule", "tick"]);
-    await until(() => logs.some((line) => /定时触发跳过：账号 slow-1，规则 tick（cron \* \* \* \* \* \*）：账号已在运行或排队/.test(line)), {
+    await until(() => logs.some((line) => /定时触发跳过：账号 slow-1，规则 tick（cron \* \* \* \* \* \*，每次读 30 分钟）：账号已在运行或排队/.test(line)), {
       timeoutMs: 5000,
       message: "运行中再次触发时应跳过并记录日志",
     });
-    assert.ok(logs.some((line) => line.startsWith(`定时触发：账号 slow-1，规则 tick（cron * * * * * *），运行 ${started.id}`)));
+    assert.ok(logs.some((line) => line.startsWith(`定时触发：账号 slow-1，规则 tick（cron * * * * * *，每次读 30 分钟），运行 ${started.id}`)));
     assert.strictEqual(panel.runner.list().length, 1, "同一账号只有一个运行");
 
     // 无效规则在接口中没有触发时间，不影响读取；缺少字段的规则说明为“无效规则”，账号列表照常返回
@@ -202,7 +205,7 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
     await ended;
     const files = runFiles(panel, "slow-1", started.id);
     assert.deepStrictEqual([files.meta().trigger, files.meta().scheduleId], ["schedule", "tick"]);
-    assert.match(await files.log(), /加入队列：定时触发（规则 tick），阅读/);
+    assert.match(await files.log(), /加入队列：定时触发（规则 tick，读 30 分钟），阅读/);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.deepStrictEqual(panel.runner.list(), [], "规则删除后不再触发");
   });

@@ -284,13 +284,15 @@ export async function logout() {
 }
 
 // 启动运行或停止；出错时提示
-export async function startRun(accountId, mode) {
+// minutes：阅读时读多少分钟（仅登录时不提交）
+export async function startRun(accountId, mode, minutes) {
   if (state.pending[accountId]) {
     return;
   }
   state.pending[accountId] = true;
   try {
-    const { run } = await api(`accounts/${accountId}/runs`, { method: "POST", body: { mode } });
+    const body = mode === "read" && minutes ? { mode, minutes } : { mode };
+    const { run } = await api(`accounts/${accountId}/runs`, { method: "POST", body });
     // 实时推送可能先于响应到达，甚至运行已经结束
     const known = [state.runs[accountId], state.finished[accountId]].some((item) => item && item.id === run.id);
     if (!known) {

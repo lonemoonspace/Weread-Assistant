@@ -6,7 +6,8 @@ const { ensurePrivateDir, writeFileAtomic } = require("../shared/files");
 const { VERSION } = require("../shared/version");
 const { normalizeName } = require("./accounts");
 const { normalizeChallenge } = require("./challenge");
-const { ACCOUNT_ID_PATTERN, accountDataDir, applyConfigPatch, checkDurationRange, convertDurationJitter, isSensitiveValue, maskValues } = require("./config");
+const { moveLegacyDuration } = require("./legacy-duration");
+const { ACCOUNT_ID_PATTERN, accountDataDir, applyConfigPatch, isSensitiveValue, maskValues } = require("./config");
 const { PanelError, badRequest } = require("./errors");
 const { normalizeGoal } = require("./goal");
 const { normalizeSplit } = require("./split");
@@ -248,12 +249,14 @@ async function openBackup(raw, passphrase = "") {
     return {
       ...item,
       overrides: { ...(isPlainObject(item.overrides) ? item.overrides : {}), ...(isPlainObject(extra.overrides) ? extra.overrides : {}) },
+      // 复制一份规则：换算旧版阅读时长时会修改它们，不改动传入的备份
+      schedules: Array.isArray(item.schedules) ? item.schedules.map((rule) => (isPlainObject(rule) ? { ...rule } : rule)) : item.schedules,
       cookies: extra.cookies === undefined ? null : extra.cookies,
     };
   });
   const defaults = { ...(raw.defaults || {}), ...(isPlainObject(sealed.defaults) ? sealed.defaults : {}) };
-  // 旧版备份中的 durationJitter 换成阅读时长上限，与启动迁移相同
-  convertDurationJitter(defaults, accounts.filter(isPlainObject).map((item) => item.overrides));
+  // 旧版备份中的阅读时长（运行配置）换算到各账号的调度规则上，与启动迁移相同
+  moveLegacyDuration(defaults, accounts);
   return {
     exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt : "",
     appVersion: typeof raw.appVersion === "string" ? raw.appVersion : "",
@@ -298,16 +301,6 @@ function applyConfigValues(base, values, label, invalid) {
     }
   }
   return next;
-}
-
-// 与面板保存时一样检查阅读时长上限：这一层的上限小于实际的阅读时长时记入 invalid，不导入这个上限
-function dropInvalidDurationMax(base, values, label, invalid) {
-  try {
-    checkDurationRange(base, values, values);
-  } catch (e) {
-    invalid.push({ item: `${label} · durationMax`, reason: e.message });
-    delete values.durationMax;
-  }
 }
 
 // 现有配置中的密钥：备份不含密钥时保留，导入后不必重新填写
@@ -385,7 +378,6 @@ function planImport(data, backup, rawOptions = {}, { isBusy = () => false, now =
     }
     const base = backup.secretsIncluded ? {} : sensitiveOnly(data.defaults);
     next.defaults = applyConfigValues(base, backup.defaults, "全局默认配置", invalid);
-    dropInvalidDurationMax({}, next.defaults, "全局默认配置", invalid);
     preview.defaults = diffValues(data.defaults, next.defaults);
   }
 
@@ -428,8 +420,6 @@ function planImport(data, backup, rawOptions = {}, { isBusy = () => false, now =
     if (existing && !backup.secretsIncluded) {
       account.overrides = { ...sensitiveOnly(existing.overrides), ...account.overrides };
     }
-    // 与导入后生效的全局默认比较（没有导入面板设置与全局默认时为现有的）
-    dropInvalidDurationMax(next.defaults, account.overrides, `账号 ${account.id} 的配置`, invalid);
     imported.set(account.id, account);
     if (hasCookies) {
       cookies.push({ id: account.id, cookies: item.cookies });
