@@ -10,7 +10,7 @@ const { MAX_CATCHUPS_PER_DAY } = require("./goal");
 const { dateInZone } = require("./dates");
 const { CHECK_IN_MINUTES, todayStats } = require("./stats");
 const { AUTO_TRIGGERS, RETRYABLE_ERROR_KINDS, RETRY_DELAYS_MS, retriesLeftFor, retryDelayMs } = require("./retry");
-const { describeSchedule, drawMinutes, jitterOf, nextRuns } = require("./schedules");
+const { MAX_RUN_MINUTES, describeSchedule, drawMinutes, jitterOf, nextRuns } = require("./schedules");
 const { minuteOf, planSegments } = require("./split");
 
 // 晚间提醒时间的格式，与配置项保存时的校验同一个正则
@@ -165,7 +165,14 @@ function storedSplitPlans(raw, file) {
 const minutesOption = (minutes) => (Number.isInteger(minutes) && minutes > 0 ? minutes : null);
 // 待办中记下的随机范围（planner.json 可能被手工改坏），只用于写日志
 const validRange = (range) =>
-  isPlainObject(range) && Number.isInteger(range.min) && Number.isInteger(range.max) && range.min < range.max ? { min: range.min, max: range.max } : null;
+  isPlainObject(range) &&
+  Number.isInteger(range.min) &&
+  Number.isInteger(range.max) &&
+  range.min >= 1 &&
+  range.min < range.max &&
+  range.max <= MAX_RUN_MINUTES
+    ? { min: range.min, max: range.max }
+    : null;
 
 const minutesBetween = (from, to) => Math.max(0, Math.round((to - from) / 60000));
 const formatTime = (ts) => new Date(ts).toISOString();

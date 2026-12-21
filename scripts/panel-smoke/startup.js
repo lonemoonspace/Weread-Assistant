@@ -65,7 +65,7 @@ module.exports = async function startupScenarios({ scenario, start, login, start
     assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).defaults.seleniumUrl, "http://selenium:4444", "迁移过一次后不再清空");
   });
 
-  await scenario("阅读时长从运行配置移到调度规则：按每个账号原来的时长与随机范围写进规则，只做一次", async () => {
+  await scenario("阅读时长从运行配置移到调度规则：按每个账号原来的时长与随机范围写进规则（没改过的按旧的内置默认 10 分钟），只做一次", async () => {
     const dataDir = tempDir();
     const file = path.join(dataDir, "panel.json");
     const daily = (id, time) => ({ id, type: "daily", times: [time], enabled: true });
@@ -109,6 +109,24 @@ module.exports = async function startupScenarios({ scenario, start, login, start
     assert.strictEqual(again.defaults.duration, 99);
     assert.deepStrictEqual(again.accounts[0].schedules[0].minutes, 30);
     assert.strictEqual(again.migrations.filter((name) => name === "duration-to-schedules").length, 1);
+
+    // 从没改过阅读时长（panel.json 中没有旧字段）的老用户：旧版按内置默认 10 分钟读，迁移后规则也是 10 分钟，不是新的默认 30
+    const plainDir = tempDir();
+    const plainFile = path.join(plainDir, "panel.json");
+    fs.writeFileSync(
+      plainFile,
+      JSON.stringify({
+        version: 1,
+        auth: { passwordHash: await hashPassword("old-password") },
+        defaults: {},
+        accounts: [{ id: "plain", name: "默认时长", overrides: {}, schedules: [daily("p1", "06:00")] }],
+      }),
+      { mode: 0o600 }
+    );
+    await (await start({ dataDir: plainDir })).close();
+    const plain = JSON.parse(fs.readFileSync(plainFile, "utf8"));
+    assert.deepStrictEqual([plain.accounts[0].schedules[0].minutes, "maxMinutes" in plain.accounts[0].schedules[0]], [10, false]);
+    assert.ok(plain.migrations.includes("duration-to-schedules"));
   });
 
   await scenario("panel.json 修改前保存上一版；损坏时备份损坏文件并从上一版恢复，上一版也不可用时拒绝启动", async () => {

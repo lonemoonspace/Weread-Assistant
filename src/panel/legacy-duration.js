@@ -39,16 +39,12 @@ function legacyRange(defaults, overrides) {
   return { min, max };
 }
 
-const hasLegacy = (values) => isPlainObject(values) && LEGACY_KEYS.some((key) => Object.hasOwn(values, key));
-
-// 就地修改 defaults 与 accounts（各账号的 overrides 与 schedules），返回改动的项数；没有旧字段时什么都不改。
-// 已经写了分钟数的调度规则不变
+// 就地修改 defaults 与 accounts（各账号的 overrides 与 schedules），返回改动的项数。
+// 没写分钟数的调度规则一律按旧版本实际生效的范围补上：没有显式写过阅读时长的账号在旧版本中按内置默认 10 分钟读，
+// 同样要写进规则，否则会按新的默认 30 分钟读。新版本保存的规则都带分钟数，不受影响；已经写了分钟数的规则不变
 function moveLegacyDuration(defaults, accounts) {
   const base = isPlainObject(defaults) ? defaults : {};
   const list = accounts.filter(isPlainObject);
-  if (!hasLegacy(base) && !list.some((account) => hasLegacy(account.overrides))) {
-    return 0;
-  }
   let changed = 0;
   for (const account of list) {
     const overrides = isPlainObject(account.overrides) ? account.overrides : {};

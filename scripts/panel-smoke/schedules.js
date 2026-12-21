@@ -169,7 +169,7 @@ module.exports = async function schedulesScenarios({ scenario, start, login, sta
             createdAt: new Date().toISOString(),
             overrides: {},
             schedules: [
-              { id: "tick", type: "cron", expression: "* * * * * *", enabled: true },
+              { id: "tick", type: "cron", expression: "* * * * * *", minutes: 30, enabled: true },
               { id: "broken", type: "cron", expression: "not a cron", enabled: true },
               { id: "notimes", type: "daily", enabled: true },
             ],

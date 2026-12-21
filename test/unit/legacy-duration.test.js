@@ -32,11 +32,27 @@ describe("旧版阅读时长换算到调度规则", () => {
     assert.deepEqual(accounts[2], { id: "c", overrides: { speed: "slow" } });
   });
 
-  it("没有旧字段时什么都不改（包括没写分钟数的规则）", () => {
+  it("没有显式写过阅读时长时按旧版的内置默认 10 分钟写进规则，不变成新的默认 30 分钟", () => {
     const defaults = { speed: "fast" };
-    const accounts = [{ id: "a", overrides: {}, schedules: [{ id: "r1", type: "daily", times: ["06:00"] }] }];
+    const accounts = [
+      { id: "a", overrides: {}, schedules: [{ id: "r1", type: "daily", times: ["06:00"] }, { id: "r2", type: "daily", times: ["07:00"], minutes: 45 }] },
+      { id: "b", overrides: { durationJitter: 5 }, schedules: [{ id: "r3", type: "daily", times: ["08:00"] }] },
+    ];
+    assert.ok(moveLegacyDuration(defaults, accounts) > 0);
+    assert.deepEqual(defaults, { speed: "fast" });
+    assert.deepEqual(accounts[0].schedules, [
+      { id: "r1", type: "daily", times: ["06:00"], minutes: 10 },
+      { id: "r2", type: "daily", times: ["07:00"], minutes: 45 },
+    ]);
+    assert.deepEqual(accounts[1].schedules, [{ id: "r3", type: "daily", times: ["08:00"], minutes: 10, maxMinutes: 15 }]);
+    assert.deepEqual(accounts[1].overrides, {});
+  });
+
+  it("没有旧字段、规则都已写了分钟数（新版本保存的数据）时什么都不改", () => {
+    const defaults = { speed: "fast" };
+    const accounts = [{ id: "a", overrides: {}, schedules: [{ id: "r1", type: "daily", times: ["06:00"], minutes: 30 }] }, { id: "b" }];
     assert.equal(moveLegacyDuration(defaults, accounts), 0);
-    assert.deepEqual(accounts[0].schedules, [{ id: "r1", type: "daily", times: ["06:00"] }]);
+    assert.deepEqual(accounts[0].schedules, [{ id: "r1", type: "daily", times: ["06:00"], minutes: 30 }]);
   });
 
   it("命令行只读打开时在副本上换算；迁移过的数据原样返回", () => {
