@@ -24,7 +24,7 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
     const panel = await startAuthed();
     await panel.call("PATCH", "api/settings", {
       settings: { timezone: "Asia/Tokyo" },
-      defaults: { duration: 45, barkKey: "bark-secret-123", seleniumUrl: "http://robot:sel-pass-123@selenium:4444" },
+      defaults: { loginTimeout: 45, barkKey: "bark-secret-123", seleniumUrl: "http://robot:sel-pass-123@selenium:4444" },
     });
     await panel.call("POST", "api/accounts", { id: "me", name: "小明" });
     await panel.call("PATCH", "api/accounts/me", {
@@ -51,7 +51,7 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
       ["defaults.barkKey", "defaults.seleniumUrl", "me.ntfyTopic"]
     );
     assert.strictEqual(plain.json.settings.timezone, "Asia/Tokyo");
-    assert.deepStrictEqual(plain.json.defaults, { duration: 45 });
+    assert.deepStrictEqual(plain.json.defaults, { loginTimeout: 45 });
     const [me] = plain.json.accounts;
     assert.deepStrictEqual(me.overrides, { speed: "fast", telegramChatId: "-100123" });
     assert.strictEqual(me.schedules[0].jitterMinutes, 5);
@@ -109,7 +109,7 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
     assert.strictEqual(fs.statSync(path.join(panel.options.dataDir, applied.json.copy)).mode & 0o777, 0o600);
     const data = readPanel(panel);
     assert.strictEqual(data.settings.timezone, "Asia/Tokyo");
-    assert.deepStrictEqual(data.defaults, { duration: 45, barkKey: "bark-secret-123", seleniumUrl: "http://robot:sel-pass-123@selenium:4444" });
+    assert.deepStrictEqual(data.defaults, { loginTimeout: 45, barkKey: "bark-secret-123", seleniumUrl: "http://robot:sel-pass-123@selenium:4444" });
     const [me] = data.accounts;
     assert.strictEqual(me.name, "小明");
     assert.deepStrictEqual(me.overrides, { speed: "fast", telegramChatId: "-100123", ntfyTopic: "topic_secret_123" });
@@ -136,10 +136,10 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
       format: "weread-assistant-backup",
       formatVersion: 1,
       settings: { maxConcurrentRuns: 2 },
-      defaults: { duration: 30, bogus: 1, dataDir: "/etc" },
+      defaults: { loginTimeout: 30, bogus: 1, dataDir: "/etc" },
       accounts: [
         { id: "a", name: "新的 a", overrides: { speed: "fast" }, schedules: [] },
-        { id: "c", name: "新账号 c", overrides: { duration: 0, speed: "normal" }, schedules: [{ type: "daily", times: ["07:00"] }] },
+        { id: "c", name: "新账号 c", overrides: { loginTimeout: 0, speed: "normal" }, schedules: [{ type: "daily", times: ["07:00"] }] },
         { id: "Bad ID", name: "x" },
         { id: "../etc", name: "x" },
         { id: "d", schedules: [{ type: "daily", times: ["25:00"] }] },
@@ -154,7 +154,7 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
     const actions = Object.fromEntries(merge.json.preview.accounts.map((entry) => [entry.id, entry.action]));
     assert.deepStrictEqual(actions, { a: "skip", c: "add", "slow-1": "skip" });
     const invalidItems = merge.json.preview.invalid.map((item) => item.item);
-    for (const item of ["全局默认配置 · bogus", "全局默认配置 · dataDir", "账号 c 的配置 · duration", "账号 Bad ID", "账号 ../etc", "账号 d", "账号 c"]) {
+    for (const item of ["全局默认配置 · bogus", "全局默认配置 · dataDir", "账号 c 的配置 · loginTimeout", "账号 Bad ID", "账号 ../etc", "账号 d", "账号 c"]) {
       assert.ok(invalidItems.includes(item), `无效条目中应有 ${item}：${invalidItems.join("，")}`);
     }
 
@@ -170,7 +170,7 @@ module.exports = async function backupScenarios({ scenario, startAuthed }) {
     assert.deepStrictEqual(byId.c.overrides, { speed: "normal" }, "无效的配置项跳过，其余照常导入");
     assert.strictEqual(byId["slow-1"].name, "原来的 slow-1");
     assert.strictEqual(data.settings.maxConcurrentRuns, 2);
-    assert.deepStrictEqual(data.defaults, { duration: 30 });
+    assert.deepStrictEqual(data.defaults, { loginTimeout: 30 });
 
     const replace = await call("apply", { accounts: "replace", settings: false });
     assert.strictEqual(replace.status, 200);

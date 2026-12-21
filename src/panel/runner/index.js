@@ -1,16 +1,15 @@
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { fork } = require("child_process");
-const { CONFIG_SCHEMA } = require("../../config/schema");
 const { formatLocalTimestamp } = require("../../shared/log");
 const { ensurePrivateDir } = require("../../shared/files");
 const { findAccount } = require("../accounts");
-const { accountDataDir, durationRange, resolveAccountConfig } = require("../config");
+const { accountDataDir, resolveAccountConfig } = require("../config");
 const { PanelError, badRequest } = require("../errors");
 const { AUTO_TRIGGERS, retriesLeftFor } = require("../retry");
 const { newRunId, runDir, writeRunMeta } = require("../runs");
+const { DEFAULT_RUN_MINUTES, MAX_RUN_MINUTES } = require("../schedules");
 const { applyWorkerEvent, exitOutcome, fillMinuteMarks } = require("./events");
 const {
   CHILD_ENV_KEYS,
@@ -30,7 +29,6 @@ const { MODE_LABELS, TRIGGER_LABELS, createRedactor, publicRun, runMeta } = requ
 const LOG_TAIL_LINES = 200;
 const MAX_LOG_LINE_LENGTH = 8000;
 const RUN_MODES = ["read", "login"];
-const MAX_DURATION = CONFIG_SCHEMA.find((field) => field.key === "duration").max;
 
 /**
  * 运行队列：每次运行 fork 一个阅读子进程（src/reader/worker.js），经 IPC 下发配置、接收事件，
@@ -239,15 +237,11 @@ function createRunner({
       return;
     }
 
-    // 重试、补跑、恢复与分段阅读按计划器给出的分钟数读；其他运行（包括计划器没给分钟数、即原来那次还没开始阅读的重试与恢复）在阅读时长与上限之间随机取分钟数
+    // 阅读时长由每次运行决定（加入队列时已定好），不来自运行配置；子进程会再校验一次
     if (run.mode === "read") {
-      const override = run.minutesOverride != null;
-      const range = override ? null : durationRange(config);
-      const minutes = override ? run.minutesOverride : range.min + crypto.randomInt(range.max - range.min + 1);
-      // 不超过配置允许的最大时长，子进程会再校验一次配置
-      config = Object.freeze({ ...config, duration: Math.min(minutes, MAX_DURATION) });
-      if (range && range.max > range.min) {
-        panelLog(run, `本次阅读时长在 ${range.min}–${range.max} 分钟之间随机取 ${config.duration} 分钟`);
+      config = Object.freeze({ ...config, duration: run.readMinutes });
+      if (run.minutesRange) {
+        panelLog(run, `本次阅读时长在 ${run.minutesRange.min}–${run.minutesRange.max} 分钟之间随机取 ${run.readMinutes} 分钟`);
       }
     }
     run.config = config;
@@ -352,18 +346,22 @@ function createRunner({
 
   return {
     // 加入队列。账号不存在 404；已停用、已在运行或排队 409
-    // scheduleId：定时触发时为调度规则 ID。以下由计划器使用：minutes 为本次阅读的分钟数（正整数，覆盖配置的时长，不再随机；null 为按配置，与普通运行一样在阅读时长与上限之间随机）；
+    // minutes：本次阅读的分钟数（1–1440 的整数，不提供时为 DEFAULT_RUN_MINUTES）；minutesRange：定时触发时规则的 { min, max }，
+    // minutes 是在其中随机取的，只用于写日志。scheduleId：定时触发时为调度规则 ID。以下由计划器使用：
     // attempt 与 originRunId 为第几次尝试与最初那次运行；delayedMinutes 为随机延后或补触发造成的延迟；
     // goalDeficit 为补跑时当天还差的分钟数
     enqueue(
       accountId,
-      { mode = "read", trigger = "manual", scheduleId = null, minutes = null, attempt = 1, originRunId = null, delayedMinutes = 0, goalDeficit = 0 } = {}
+      { mode = "read", trigger = "manual", scheduleId = null, minutes = null, minutesRange = null, attempt = 1, originRunId = null, delayedMinutes = 0, goalDeficit = 0 } = {}
     ) {
       if (closing) {
         throw new PanelError(503, "panel_closing", "面板正在停止");
       }
       if (!RUN_MODES.includes(mode)) {
         throw badRequest(`运行方式只能是 ${RUN_MODES.join("、")}：${mode}`);
+      }
+      if (mode === "read" && minutes !== null && minutes !== undefined && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_RUN_MINUTES)) {
+        throw badRequest(`阅读分钟数必须是 1–${MAX_RUN_MINUTES} 的整数：${minutes}`);
       }
       const account = findAccount(store.get(), accountId);
       if (!account.enabled) {
@@ -372,6 +370,7 @@ function createRunner({
       if (active.has(accountId)) {
         throw new PanelError(409, "run_active", `账号已在运行或排队：${accountId}`);
       }
+      const readMinutes = mode === "read" ? minutes || DEFAULT_RUN_MINUTES : 0;
 
       let id = newRunId();
       while (fs.existsSync(runDir(panelDataDir, accountId, id))) {
@@ -394,7 +393,7 @@ function createRunner({
         minutes: 0,
         maxMinutes: 0,
         minuteMarks: [],
-        plannedMinutes: 0,
+        plannedMinutes: readMinutes,
         screenshot: "",
         loginUrl: "",
         loginQrAt: "",
@@ -403,7 +402,9 @@ function createRunner({
         attempt,
         originRunId,
         delayedMinutes,
-        minutesOverride: minutes,
+        readMinutes,
+        // 定时触发时这次的分钟数是在规则的范围内随机取的：开始时写进日志
+        minutesRange: mode === "read" && minutesRange ? minutesRange : null,
         goalDeficit,
         exitCode: null,
         exitSignal: null,
@@ -427,7 +428,7 @@ function createRunner({
         scheduleId ? `规则 ${scheduleId}` : "",
         attempt > 1 ? `第 ${attempt} 次尝试` : "",
         delayedMinutes > 0 ? `延后 ${delayedMinutes} 分钟` : "",
-        minutes > 0 ? `读 ${minutes} 分钟` : "",
+        readMinutes > 0 ? `读 ${readMinutes} 分钟` : "",
       ].filter(Boolean);
       const triggerText = `${TRIGGER_LABELS[trigger] || trigger}触发${details.length > 0 ? `（${details.join("，")}）` : ""}`;
       panelLog(run, `加入队列：${triggerText}，${MODE_LABELS[mode]}`);

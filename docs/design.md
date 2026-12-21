@@ -116,7 +116,7 @@ flowchart LR
 | 账号 · 配置 | 每个字段可"继承全局"或"单独覆盖"；"发送测试通知"覆盖 Bark / ntfy / 邮件 |
 | 账号 · 调度 | 多条规则，每条为每天固定时间 / 每 N 小时 / cron 表达式，可单独启停，显示接下来几次运行时间 |
 | 新建账号 | 账号 ID、名称；创建后可直接点"仅登录"扫码 |
-| 全局设置 | 默认配置（Selenium 地址、阅读时长、通知渠道等）、并发数、时区、日志与截图保留、登录方式（passkey 与面板密码）、noVNC 地址 |
+| 全局设置 | 默认配置（Selenium 地址、阅读速度、通知渠道等）、并发数、时区、日志与截图保留、登录方式（passkey 与面板密码）、noVNC 地址 |
 
 ### 数据目录与配置
 
@@ -146,7 +146,7 @@ data/
   "auth": { "passwordHash": "scrypt$...", "passkeys": [] },
   "defaults": {
     "seleniumUrl": "http://selenium:4444",
-    "duration": 68
+    "speed": "normal"
   },
   "accounts": [
     {

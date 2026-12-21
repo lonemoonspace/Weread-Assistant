@@ -1,6 +1,6 @@
 const { Cron } = require("croner");
 const { PanelError } = require("./errors");
-const { describeSchedule, schedulePatterns } = require("./schedules");
+const { describeSchedule, drawMinutes, schedulePatterns } = require("./schedules");
 
 /**
  * 调度器：按账号的调度规则在面板时区的对应时间把运行加入队列。
@@ -20,7 +20,7 @@ function createScheduler({ store, runner, onFire }) {
     }
     const label = `账号 ${accountId}，规则 ${rule.id}（${describeSchedule(rule)}）`;
     try {
-      const run = runner.enqueue(accountId, { mode: "read", trigger: "schedule", scheduleId: rule.id });
+      const run = runner.enqueue(accountId, { mode: "read", trigger: "schedule", scheduleId: rule.id, ...drawMinutes(rule) });
       console.info(`定时触发：${label}，运行 ${run.id}`);
     } catch (e) {
       if (e instanceof PanelError) {

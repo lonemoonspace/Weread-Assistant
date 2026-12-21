@@ -60,7 +60,7 @@ module.exports = async function runsScenarios({ scenario, start, login, startAut
       assert.strictEqual(meta.exitCode, 0);
       assert.strictEqual(meta.minutes, 2);
       assert.ok(!("loginUrl" in meta));
-      assert.match(log, /\[PANEL\]\[[^\]]+\]: 加入队列：手动触发，阅读/);
+      assert.match(log, /\[PANEL\]\[[^\]]+\]: 加入队列：手动触发（读 30 分钟），阅读/);
       assert.match(log, /Reading minute: 2/);
       assert.ok(log.includes(`dataDir=${path.join(panel.options.dataDir, "accounts", "ok-1")}`), "子进程应收到账号的数据目录");
       const envKeys = JSON.parse(log.match(/环境变量: (\[.*\])/)[1]);
@@ -124,6 +124,11 @@ module.exports = async function runsScenarios({ scenario, start, login, startAut
     assert.strictEqual((await panel.call("POST", "api/accounts/nobody/runs")).status, 404);
     assert.strictEqual((await panel.call("POST", "api/accounts/off-1/runs", { mode: "fast" })).status, 400);
     assert.strictEqual((await panel.call("POST", "api/accounts/off-1/runs", { mode: "read", x: 1 })).status, 400);
+    for (const minutes of [0, 1441, 1.5, "30"]) {
+      const bad = await panel.call("POST", "api/accounts/off-1/runs", { minutes });
+      assert.strictEqual(bad.status, 400, String(minutes));
+      assert.match(bad.json.message, /阅读分钟数必须是 1–1440 的整数/);
+    }
     assert.strictEqual((await panel.request("api/accounts/slow-c/runs", { method: "POST", cookie: panel.cookie })).status, 403);
 
     const listed = (await panel.call("GET", "api/runs")).json.runs;
@@ -285,9 +290,8 @@ module.exports = async function runsScenarios({ scenario, start, login, startAut
   await scenario("进度跳过的分钟按时间均匀补记；分钟数不超过本次阅读时长（含 1 分钟余量）", async () => {
     const panel = await startAuthed();
     await panel.call("POST", "api/accounts", { id: "skip-1" });
-    await panel.call("PATCH", "api/accounts/skip-1", { overrides: { duration: 5 } });
     const finished = nextRun(panel, ended("skip-1"));
-    await panel.call("POST", "api/accounts/skip-1/runs");
+    await panel.call("POST", "api/accounts/skip-1/runs", { minutes: 5 });
     const run = await finished;
     assert.strictEqual(run.minutes, 6);
     const marks = runFiles(panel, "skip-1", run.id).meta().minuteMarks.map((mark) => Date.parse(mark));

@@ -181,7 +181,7 @@ function accountRoutes({ dataDir, store, runner, planner }) {
     res.json(splitView(findAccount(data, req.params.id), data.settings.timezone));
   });
 
-  // { split: { enabled, minutes, from, to, minSegment, maxSegment } | null }：保存分段阅读，null 表示不使用。
+  // { split: { enabled, minutes, maxMinutes?, from, to, minSegment, maxSegment } | null }：保存分段阅读，null 表示不使用。
   // 保存后计划器在下一次检查时按新设置重新排今天剩下的段
   router.put("/accounts/:id/split", async (req, res) => {
     const body = requireObject(req.body);

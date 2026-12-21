@@ -2,6 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { DEFAULT_PANEL_PORT, panelDataDirFromEnv, panelOptionsFromEnv, publicUrlWarning } = require("./panel/options");
+const { DEFAULT_RUN_MINUTES, MAX_RUN_MINUTES } = require("./panel/schedules");
 const { ensureDir, getDataPaths } = require("./reader/paths");
 const { ensurePrivateDir } = require("./shared/files");
 const { closeLogFile, initLogFile } = require("./shared/log");
@@ -13,6 +14,7 @@ function showHelp() {
 Usage:
   node src/cli.js [panel]                  Start the web panel (default command).
   node src/cli.js run --account <id>       Run one reading session for a panel account, using its saved settings.
+                                           Add --minutes <n> to set how long to read (1-1440, default 30).
                                            Add --login-only to only log in (scan the QR code if needed) and save cookies.
   node src/cli.js export --out <file>      Export the panel configuration (settings, accounts, schedules) as a backup file.
                                            Add --include-secrets / --include-cookies to also export notification keys /
@@ -73,10 +75,18 @@ async function startPanelCommand(args) {
 }
 
 function parseRunArgs(args) {
-  const parsed = { accountId: "", loginOnly: false };
+  const parsed = { accountId: "", loginOnly: false, minutes: DEFAULT_RUN_MINUTES };
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "--login-only") {
       parsed.loginOnly = true;
+    } else if (args[i] === "--minutes" && args[i + 1] && !args[i + 1].startsWith("-")) {
+      const text = args[i + 1];
+      const minutes = /^\d+$/.test(text) ? Number(text) : NaN;
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_RUN_MINUTES) {
+        throw new Error(`--minutes 必须是 1–${MAX_RUN_MINUTES} 的整数：${text}`);
+      }
+      parsed.minutes = minutes;
+      i += 1;
     } else if (args[i] === "--account" && args[i + 1] && !args[i + 1].startsWith("-")) {
       parsed.accountId = args[i + 1];
       i += 1;
@@ -88,7 +98,7 @@ function parseRunArgs(args) {
 }
 
 // 按面板中保存的账号配置生成运行配置；面板数据不存在、账号不存在或已停用时报错
-function configFromPanelAccount(accountId) {
+function configFromPanelAccount(accountId, minutes) {
   // 只读取数据目录：PANEL_PORT、PANEL_PUBLIC_URL 等面板参数与命令行运行无关，取值非法也不影响
   const dataDir = path.resolve(panelDataDirFromEnv(process.env));
   if (!fs.existsSync(path.join(dataDir, "panel.json"))) {
@@ -96,14 +106,14 @@ function configFromPanelAccount(accountId) {
   }
   const { createStore } = require("./panel/store");
   const { findAccount } = require("./panel/accounts");
-  const { resolveAccountConfig, withDurationJitterConverted } = require("./panel/config");
-  // 升级后还没启动过面板时，旧配置项按启动迁移的规则换算后再用
-  const data = withDurationJitterConverted(createStore(dataDir, { readOnly: true }).get());
+  const { resolveAccountConfig } = require("./panel/config");
+  const data = createStore(dataDir, { readOnly: true }).get();
   const account = findAccount(data, accountId);
   if (!account.enabled) {
     throw new Error(`账号已停用：${accountId}，请先在面板中启用`);
   }
-  return resolveAccountConfig(data, account, dataDir);
+  // 读多少分钟不是账号配置，由命令行参数决定
+  return Object.freeze({ ...resolveAccountConfig(data, account, dataDir), duration: minutes });
 }
 
 function parseExportArgs(args) {
@@ -139,11 +149,12 @@ async function exportCommand(args) {
   }
   const { createStore } = require("./panel/store");
   const { backupFileName, buildBackup } = require("./panel/backup");
-  const { withDurationJitterConverted } = require("./panel/config");
+  const { withLegacyDurationMoved } = require("./panel/legacy-duration");
   const { writeFileAtomic } = require("./shared/files");
   // 只去掉末尾的换行：密码文件通常以换行结尾
   const passphrase = options.passphraseFile ? fs.readFileSync(options.passphraseFile, "utf8").replace(/\r?\n$/, "") : "";
-  const data = withDurationJitterConverted(createStore(dataDir, { readOnly: true }).get());
+  // 升级后还没启动过面板时，旧版的阅读时长按启动迁移的规则换算到调度规则上再导出
+  const data = withLegacyDurationMoved(createStore(dataDir, { readOnly: true }).get());
   const backup = await buildBackup(data, { dataDir, includeSecrets: options.includeSecrets, includeCookies: options.includeCookies, passphrase });
   const text = `${JSON.stringify(backup, null, 2)}\n`;
   if (options.out === "-") {
@@ -182,11 +193,11 @@ async function main(argv) {
       showHelp();
       return;
     }
-    const { accountId, loginOnly } = parseRunArgs(rest);
+    const { accountId, loginOnly, minutes } = parseRunArgs(rest);
     if (!accountId) {
       throw new Error("run 需要指定账号：node src/cli.js run --account <id>（账号在面板中创建）");
     }
-    const config = configFromPanelAccount(accountId);
+    const config = configFromPanelAccount(accountId, minutes);
     const paths = getDataPaths(config);
     ensurePrivateDir(paths.dataDir);
     initLogFile(paths.outputLog, { debug: config.debug });

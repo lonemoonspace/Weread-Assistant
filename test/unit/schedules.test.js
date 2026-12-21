@@ -10,6 +10,18 @@ describe("normalizeSchedules", () => {
     assert.match(rule.id, /^[a-z0-9]{1,16}$/);
   });
 
+  it("每次读的分钟数：不提交时 30；上限大于最少时保存，等于时不保存", () => {
+    const [plain, ranged, same] = normalizeSchedules([
+      { type: "daily", times: ["06:00"] },
+      { type: "daily", times: ["07:00"], minutes: 160, maxMinutes: 200 },
+      { type: "daily", times: ["08:00"], minutes: 40, maxMinutes: 40 },
+    ]);
+    assert.equal(plain.minutes, 30);
+    assert.equal(Object.hasOwn(plain, "maxMinutes"), false);
+    assert.deepEqual([ranged.minutes, ranged.maxMinutes], [160, 200]);
+    assert.deepEqual([same.minutes, Object.hasOwn(same, "maxMinutes")], [40, false]);
+  });
+
   it("没有 ID 或 ID 重复的规则分配新 ID", () => {
     const rules = normalizeSchedules([
       { id: "a1", type: "interval", hours: 6 },
@@ -32,6 +44,9 @@ describe("normalizeSchedules", () => {
       [{ type: "daily", times: ["06:00"], extra: 1 }, /不支持的字段：extra/],
       [{ type: "daily", times: ["06:00"], enabled: "yes" }, /enabled/],
       [{ type: "daily", times: ["06:00"], id: "Bad-ID" }, /ID 只能包含/],
+      [{ type: "daily", times: ["06:00"], minutes: 0 }, /每次读的分钟数必须是 1–1440 的整数/],
+      [{ type: "daily", times: ["06:00"], minutes: 30, maxMinutes: 20 }, /每次最多读的分钟数（20）不能小于最少（30）/],
+      [{ type: "daily", times: ["06:00"], minutes: 30, maxMinutes: 1441 }, /每次最多读的分钟数必须是 1–1440/],
     ];
     for (const [raw, message] of cases) {
       assert.throws(() => normalizeSchedules([raw]), message, JSON.stringify(raw));
@@ -44,13 +59,17 @@ describe("normalizeSchedules", () => {
 describe("schedulePatterns 与 describeSchedule", () => {
   it("每天固定时间每个时间一条 cron", () => {
     assert.deepEqual(schedulePatterns({ type: "daily", times: ["06:05", "18:30"] }), ["5 6 * * *", "30 18 * * *"]);
-    assert.equal(describeSchedule({ type: "daily", times: ["06:05", "18:30"] }), "每天 06:05、18:30");
+    assert.equal(describeSchedule({ type: "daily", times: ["06:05", "18:30"] }), "每天 06:05、18:30，每次读 30 分钟");
+    assert.equal(
+      describeSchedule({ type: "daily", times: ["06:00"], minutes: 20, maxMinutes: 40, jitterMinutes: 10 }),
+      "每天 06:00，每次读 20–40 分钟，随机延后 0–10 分钟"
+    );
   });
 
   it("每 N 小时从 0 点起算", () => {
     assert.deepEqual(schedulePatterns({ type: "interval", hours: 1, minute: 15 }), ["15 * * * *"]);
     assert.deepEqual(schedulePatterns({ type: "interval", hours: 6, minute: 0 }), ["0 */6 * * *"]);
-    assert.equal(describeSchedule({ type: "interval", hours: 6, minute: 5 }), "每 6 小时（从 00:05 起）");
+    assert.equal(describeSchedule({ type: "interval", hours: 6, minute: 5 }), "每 6 小时（从 00:05 起），每次读 30 分钟");
   });
 });
 

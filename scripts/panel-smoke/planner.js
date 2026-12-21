@@ -88,9 +88,7 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     for (const id of ["flaky-a", "fail-b", "timeout-c", "fail-d"]) {
       await panel.call("POST", "api/accounts", { id });
     }
-    await panel.call("PATCH", "api/accounts/flaky-a", { overrides: { duration: 5 } });
-
-    panel.planner.fireSchedule("flaky-a", RULE);
+    panel.planner.fireSchedule("flaky-a", { ...RULE, minutes: 5 });
     const [first, second] = await settle(panel, "flaky-a", 2, "flaky-a 应失败一次后重试成功");
     assert.deepStrictEqual([first.trigger, first.status, first.errorKind, first.attempt, first.minutes], ["schedule", "failed", "error", 1, 1]);
     assert.deepStrictEqual(
@@ -147,8 +145,7 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
 
       // 子进程启动时还有重试次数（出错时不发通知），但已经读满计划的分钟数、不再重试：由面板补发
       await panel.call("POST", "api/accounts", { id: "flaky-p" });
-      await panel.call("PATCH", "api/accounts/flaky-p", { overrides: { duration: 1 } });
-      panel.planner.fireSchedule("flaky-p", RULE);
+      panel.planner.fireSchedule("flaky-p", { ...RULE, minutes: 1 });
       const [silent] = await settle(panel, "flaky-p", 1);
       assert.deepStrictEqual([silent.status, silent.errorKind, silent.minutes], ["failed", "error", 1]);
       assert.match(runLog(panel, silent), /retry=\{"attempt":1,"retriesLeft":1\}/);
@@ -258,16 +255,17 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     await until(() => !panel.runner.isActive("slow-i"));
   });
 
-  await scenario("随机延后：规则带 jitterMinutes 时到点后延后加入队列，待办写入 planner.json；阅读时长在下限与上限之间随机", async () => {
+  await scenario("随机延后：规则带 jitterMinutes 时到点后延后加入队列，待办写入 planner.json；每次读的分钟数在规则的最少与最多之间随机", async () => {
     const options = plannerOptions({ random: () => 0.99 });
     const panel = await startAuthed({ planner: options });
     await panel.call("POST", "api/accounts", { id: "goal-k" });
-    await panel.call("PATCH", "api/accounts/goal-k", { overrides: { duration: 2, durationMax: 5 } });
-    panel.planner.fireSchedule("goal-k", { ...RULE, jitterMinutes: 2 });
+    panel.planner.fireSchedule("goal-k", { ...RULE, jitterMinutes: 2, minutes: 2, maxMinutes: 5 });
     const [pending] = panel.planner.accountStatus("goal-k").pending;
     assert.strictEqual(pending.kind, "schedule");
     const state = JSON.parse(fs.readFileSync(path.join(panel.options.dataDir, "planner.json"), "utf8"));
     assert.strictEqual(state.pending[0].delayedMinutes, 2);
+    // 读多少分钟在到点时就定下来（随机数固定为 0.99：2–5 之间取 5）
+    assert.deepStrictEqual([state.pending[0].minutes, state.pending[0].minutesRange], [5, { min: 2, max: 5 }]);
     const overview = (await panel.call("GET", "api/accounts")).json.accounts[0];
     assert.strictEqual(overview.planned.pending[0].kind, "schedule");
     assert.strictEqual(accountRuns(panel, "goal-k").length, 0, "延后期间不应加入队列");
@@ -275,8 +273,8 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     options.clock.offset = 2 * 60000 + 1000;
     const [run] = await settle(panel, "goal-k", 1);
     assert.deepStrictEqual([run.trigger, run.scheduleId, run.delayedMinutes], ["schedule", "r1", 2]);
-    assert.ok(run.plannedMinutes >= 2 && run.plannedMinutes <= 5, `计划时长 ${run.plannedMinutes}`);
-    assert.match(runLog(panel, run), /本次阅读时长在 2–5 分钟之间随机取 \d 分钟/);
+    assert.strictEqual(run.plannedMinutes, 5);
+    assert.match(runLog(panel, run), /本次阅读时长在 2–5 分钟之间随机取 5 分钟/);
 
     // 按计划器给出的分钟数读的运行（重试、补跑、恢复）不再随机，日志中也不出现随机
     panel.runner.enqueue("goal-k", { mode: "read", trigger: "retry", minutes: 1, attempt: 2, originRunId: run.id });
@@ -389,7 +387,7 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     }
   });
 
-  await scenario("分段阅读：接口校验；到点以 split 加入队列，读满后取消剩下的段；关闭后删除计划", async () => {
+  await scenario("分段阅读：接口校验（每天读的最少与最多、排不下时说明）；到点以 split 加入队列，读满后取消剩下的段；关闭后删除计划", async () => {
     const options = plannerOptions();
     const today = dateInZone(new Date(), TIMEZONE);
     const setClock = (time) => {
@@ -398,7 +396,6 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     setClock("23:00");
     const panel = await startAuthed({ planner: options });
     await panel.call("POST", "api/accounts", { id: "goal-s" });
-    await panel.call("PATCH", "api/accounts/goal-s", { overrides: { duration: 30 } });
 
     const bad = [
       { minutes: 0, from: "07:00", to: "23:00", minSegment: 15, maxSegment: 35 },
@@ -423,14 +420,30 @@ module.exports = async function plannerScenarios({ scenario, start, startAuthed 
     options.clock.offset = Date.parse(plan.segments[0].at) - Date.now();
     const [first] = await settle(panel, "goal-s", 1, "第一段应加入队列");
     assert.deepStrictEqual([first.trigger, first.plannedMinutes, first.minutes, first.status], ["split", 5, 5, "success"]);
-    // 手动再读 5 分钟（配置时长改为 5）：今天读满 10 分钟，下一次检查取消第二段
-    await panel.call("PATCH", "api/accounts/goal-s", { overrides: { duration: 5 } });
-    await panel.call("POST", "api/accounts/goal-s/runs", { mode: "read" });
+    // 手动再读 5 分钟：今天读满 10 分钟，下一次检查取消第二段
+    await panel.call("POST", "api/accounts/goal-s/runs", { mode: "read", minutes: 5 });
     await settle(panel, "goal-s", 2);
     await until(() => panel.planner.accountStatus("goal-s").split.segments[1].status === "cancelled", { message: "读满后应取消剩下的段" });
     options.clock.offset = Date.parse(plan.segments[1].at) - Date.now() + 60000;
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.strictEqual(accountRuns(panel, "goal-s").length, 2, "取消的段不应运行");
+
+    // 每天读的分钟数可以是范围：上限也要排得下；保存后今天的目标在范围内随机定
+    const range = { from: "23:10", to: "23:59", minSegment: 5, maxSegment: 5 };
+    const tooMuch = await panel.call("PUT", "api/accounts/goal-s/split", { split: { ...range, minutes: 10, maxMinutes: 14 } });
+    assert.strictEqual(tooMuch.status, 400);
+    assert.match(tooMuch.json.message, /排不下 14 分钟/);
+    const reversed = await panel.call("PUT", "api/accounts/goal-s/split", { split: { ...range, minutes: 10, maxMinutes: 8 } });
+    assert.match(reversed.json.message, /每天最多阅读的分钟数（8）不能小于最少（10）/);
+    const ranged = await panel.call("PUT", "api/accounts/goal-s/split", { split: { ...range, minutes: 6, maxMinutes: 10 } });
+    assert.strictEqual(ranged.status, 200);
+    assert.deepStrictEqual([ranged.json.split.minutes, ranged.json.split.maxMinutes], [6, 10]);
+    await until(() => {
+      const target = (panel.planner.accountStatus("goal-s").split || {}).target;
+      return Number.isInteger(target) && target >= 6 && target <= 10;
+    }, { message: "今天的目标应在 6–10 分钟之间" });
+    const same = await panel.call("PUT", "api/accounts/goal-s/split", { split: { ...range, minutes: 6, maxMinutes: 6 } });
+    assert.strictEqual("maxMinutes" in same.json.split, false, "上限等于最少时不保存");
 
     await panel.call("PUT", "api/accounts/goal-s/split", { split: null });
     await until(() => panel.planner.accountStatus("goal-s").split === null, { message: "关闭后应删除计划" });

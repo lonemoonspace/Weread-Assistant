@@ -20,13 +20,23 @@ function toEditable(rule) {
     expression: rule.expression || "0 6 * * *",
     enabled: rule.enabled !== false,
     jitterMinutes: rule.jitterMinutes || 0,
+    minutes: rule.minutes || 30,
+    // 没有上限（不随机）时显示与最少相同的值
+    maxMinutes: rule.maxMinutes || rule.minutes || 30,
     description: rule.description || "",
     nextRuns: rule.nextRuns || [],
   };
 }
 
 function toPayload(rule) {
-  const base = { id: rule.id || undefined, type: rule.type, enabled: rule.enabled, jitterMinutes: Number(rule.jitterMinutes) || 0 };
+  const base = {
+    id: rule.id || undefined,
+    type: rule.type,
+    enabled: rule.enabled,
+    jitterMinutes: Number(rule.jitterMinutes) || 0,
+    minutes: Number(rule.minutes),
+    maxMinutes: Number(rule.maxMinutes),
+  };
   if (rule.type === "daily") {
     return { ...base, times: rule.timesText.split(/[\s,，、]+/).filter(Boolean) };
   }
@@ -133,13 +143,15 @@ const SplitCard = {
   emits: ["dirty-change"],
   setup(props, { emit }) {
     const view = ref(null);
-    const form = ref({ enabled: false, minutes: 60, from: "07:00", to: "23:00", minSegment: 15, maxSegment: 35 });
+    const DEFAULT_SPLIT = { enabled: false, minutes: 60, maxMinutes: 60, from: "07:00", to: "23:00", minSegment: 15, maxSegment: 35 };
+    const form = ref({ ...DEFAULT_SPLIT });
     const error = ref("");
     const busy = ref(false);
     const saved = ref("");
     const payload = () => ({
       enabled: form.value.enabled,
       minutes: Number(form.value.minutes),
+      maxMinutes: Number(form.value.maxMinutes),
       from: form.value.from,
       to: form.value.to,
       minSegment: Number(form.value.minSegment),
@@ -151,7 +163,8 @@ const SplitCard = {
 
     function apply(data) {
       view.value = data;
-      form.value = data.split ? { ...data.split } : { enabled: false, minutes: 60, from: "07:00", to: "23:00", minSegment: 15, maxSegment: 35 };
+      // 没有上限（不随机）时显示与最少相同的值
+      form.value = data.split ? { ...data.split, maxMinutes: data.split.maxMinutes || data.split.minutes } : { ...DEFAULT_SPLIT };
       saved.value = snapshot();
     }
 
@@ -184,9 +197,15 @@ const SplitCard = {
         ? view.value.plan.segments.map((segment) => `${formatHourMinute(segment.at, view.value.timezone)} ${segment.minutes} 分钟（${SEGMENT_STATUS[segment.status] || segment.status}）`)
         : []
     );
-    // 分不成每段都在最短–最长之间时（例如每段固定 20 分钟、每天 50 分钟），只有最后一段更短：提前说明
+    // 今天要读的分钟数：设了上限时由计划器每天随机定
+    const target = computed(() => (view.value && view.value.plan && view.value.plan.target) || (view.value && view.value.split ? view.value.split.minutes : 0));
+    // 分不成每段都在最短–最长之间时（例如每段固定 20 分钟、每天 50 分钟），只有最后一段更短：提前说明。
+    // 每天读的分钟数是一个范围时不预先提示（每天不同）
     const shortLast = computed(() => {
-      const { minutes, minSegment, maxSegment } = form.value;
+      const { minutes, maxMinutes, minSegment, maxSegment } = form.value;
+      if (maxMinutes !== minutes) {
+        return 0;
+      }
       if (![minutes, minSegment, maxSegment].every((value) => Number.isInteger(value) && value > 0) || minSegment > maxSegment) {
         return 0;
       }
@@ -194,20 +213,24 @@ const SplitCard = {
       return count > 1 && count * minSegment > minutes ? minutes - (count - 1) * maxSegment : 0;
     });
     onMounted(load);
-    return { view, form, error, busy, dirty, save, segments, shortLast };
+    return { view, form, error, busy, dirty, save, segments, shortLast, target };
   },
   template: `
     <article class="goal-card split-card">
       <h3>分段阅读（可选）</h3>
       <p class="muted">
-        不想手写调度时用：只设每天读多少分钟、在什么时段、每段多长，每天自动在时段内随机排几段，开始时间和长度都随机，两段之间至少隔
+        不想手写调度时用：只设每天读多少分钟（填两个不同的数时每天在其间随机定）、在什么时段、每段多长，每天自动在时段内随机排几段，开始时间和长度都随机，两段之间至少隔
         {{ view ? view.gapMinutes : 30 }} 分钟。当天读满后剩下的段自动取消；和上面的调度规则同时开启时两者叠加。某段失败时照常重试。时间按 {{ view ? view.timezone : "面板" }} 时区。
       </p>
       <template v-if="view">
         <div class="grid rule-fields">
-          <label>
-            每天读（分钟）
-            <input type="number" min="1" max="1440" v-model.number="form.minutes">
+          <label class="range-field">
+            每天读（分钟，最少 至 最多）
+            <span class="range-inputs">
+              <input type="number" min="1" max="1440" aria-label="每天最少读（分钟）" v-model.number="form.minutes">
+              <span>至</span>
+              <input type="number" min="1" max="1440" aria-label="每天最多读（分钟）" v-model.number="form.maxMinutes">
+            </span>
           </label>
           <label>
             从（HH:MM）
@@ -228,7 +251,8 @@ const SplitCard = {
         </div>
         <p v-if="shortLast" class="muted">分不成每段都在 {{ form.minSegment }}–{{ form.maxSegment }} 分钟：前面各段读 {{ form.maxSegment }} 分钟，最后一段只读 {{ shortLast }} 分钟。</p>
         <p v-if="view.split && view.split.enabled" class="muted">
-          今天已读 {{ view.today.minutes }}/{{ view.split.minutes }} 分钟。
+          <template v-if="view.split.maxMinutes && view.plan && view.plan.target">今天在 {{ view.split.minutes }}–{{ view.split.maxMinutes }} 分钟之间随机定为 {{ target }} 分钟，</template>
+          今天已读 {{ view.today.minutes }}/{{ target }} 分钟。
           <template v-if="segments.length">今天的安排：{{ segments.join("、") }}。</template>
           <template v-else>今天没有要读的段（已读满或时段已过）。</template>
         </p>
@@ -305,7 +329,7 @@ export const SchedulesTab = {
     }
 
     function add() {
-      rules.value.push(toEditable({ type: "daily", times: ["06:00"], enabled: true }));
+      rules.value.push(toEditable({ type: "daily", times: ["06:00"], enabled: true, minutes: 30 }));
     }
 
     onMounted(load);
@@ -385,6 +409,14 @@ export const SchedulesTab = {
           <label>
             随机延后（0–30 分钟）
             <input type="number" min="0" max="30" v-model.number="rule.jitterMinutes">
+          </label>
+          <label class="range-field">
+            每次读（分钟，最少 至 最多）
+            <span class="range-inputs">
+              <input type="number" min="1" max="1440" aria-label="每次最少读（分钟）" v-model.number="rule.minutes">
+              <span>至</span>
+              <input type="number" min="1" max="1440" aria-label="每次最多读（分钟）" v-model.number="rule.maxMinutes">
+            </span>
           </label>
         </div>
         <div class="rule-footer">

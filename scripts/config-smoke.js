@@ -32,7 +32,8 @@ function runCli(args, env) {
 const scenarios = [
   ["未提供的配置项使用默认值", () => {
     const config = resolveConfig({});
-    assert.strictEqual(config.duration, 10);
+    // 阅读时长由面板按每次运行下发，没有下发时按 30 分钟
+    assert.strictEqual(config.duration, 30);
     assert.strictEqual(config.selection, 2);
     assert.strictEqual(config.speed, "slow");
     assert.strictEqual(config.emailEnabled, false);
@@ -54,14 +55,6 @@ const scenarios = [
     rejects(() => resolveConfig({ loginTimeout: "0" }), /等待扫码时长（分钟） 必须在 1–1440 之间/);
     assert.strictEqual(resolveConfig({ duration: "1" }).duration, 1);
     assert.strictEqual(resolveConfig({ duration: "1440" }).duration, 1440);
-  }],
-
-  ["阅读时长上限在 0–1440 分钟之间，默认 0（不随机）", () => {
-    assert.strictEqual(resolveConfig({}).durationMax, 0);
-    rejects(() => resolveConfig({ durationMax: "-1" }), /阅读时长上限（分钟） 必须在 0–1440 之间：-1/);
-    rejects(() => resolveConfig({ durationMax: "1441" }), /阅读时长上限（分钟） 必须在 0–1440 之间/);
-    assert.strictEqual(resolveConfig({ durationMax: "0" }).durationMax, 0);
-    assert.strictEqual(resolveConfig({ durationMax: "1440" }).durationMax, 1440);
   }],
 
   ["超出安全整数范围的值报错，不会变成 Infinity", () => {
@@ -151,6 +144,13 @@ const scenarios = [
     const missingValue = run(["run", "--account"], {});
     assert.strictEqual(missingValue.status, 1);
     assert.match(missingValue.stderr, /Unexpected arguments for run: --account/);
+
+    // 读多少分钟用 --minutes 指定
+    for (const value of ["0", "1441", "1.5", "abc"]) {
+      const bad = run(["run", "--account", "me", "--minutes", value], {});
+      assert.strictEqual(bad.status, 1, value);
+      assert.match(bad.stderr, /--minutes 必须是 1–1440 的整数/);
+    }
   }],
 
   ["CLI：run --account 按面板中的账号配置运行，日志写入账号目录", async () => {
@@ -195,8 +195,15 @@ const scenarios = [
       await store.update((data) => {
         data.defaults.barkKey = "bark-secret-123";
         // 升级前的旧配置项，还没有启动过面板（没有执行启动迁移）
-        Object.assign(data.defaults, { duration: 30, durationJitter: 10 });
-        data.accounts.push({ id: "me", name: "小明", enabled: true, createdAt: new Date().toISOString(), overrides: { speed: "fast", duration: 60 } });
+        Object.assign(data.defaults, { duration: 30, durationMax: 40 });
+        data.accounts.push({
+          id: "me",
+          name: "小明",
+          enabled: true,
+          createdAt: new Date().toISOString(),
+          overrides: { speed: "fast", duration: 35 },
+          schedules: [{ id: "r1", type: "daily", times: ["06:00"], enabled: true }],
+        });
       });
       const panelJson = fs.readFileSync(path.join(dataDir, "panel.json"), "utf8");
 
@@ -208,8 +215,12 @@ const scenarios = [
       const text = fs.readFileSync(out, "utf8");
       assert.ok(!text.includes("bark-secret-123"));
       assert.strictEqual(JSON.parse(text).accounts[0].overrides.speed, "fast");
-      assert.deepStrictEqual(JSON.parse(text).defaults, { duration: 30, durationMax: 40 }, "旧的时长随机增加在内存中换算为上限");
-      assert.deepStrictEqual(JSON.parse(text).accounts[0].overrides, { speed: "fast", duration: 60, durationMax: 70 });
+      assert.deepStrictEqual(JSON.parse(text).defaults, {}, "旧的阅读时长在内存中换算到调度规则上");
+      assert.deepStrictEqual(JSON.parse(text).accounts[0].overrides, { speed: "fast" });
+      assert.deepStrictEqual(
+        [JSON.parse(text).accounts[0].schedules[0].minutes, JSON.parse(text).accounts[0].schedules[0].maxMinutes],
+        [35, 40]
+      );
 
       const stdout = runCli(["export", "--out", "-"], { PANEL_DATA_DIR: dataDir });
       assert.strictEqual(JSON.parse(stdout.stdout).format, "weread-assistant-backup");

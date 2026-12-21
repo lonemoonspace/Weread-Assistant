@@ -847,6 +847,31 @@ button.small,
   margin-bottom: 0;
 }
 
+/* 立即运行前填写读多少分钟 */
+.run-minutes {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.run-minutes input {
+  width: 5.5rem;
+  margin-bottom: 0;
+}
+
+/* 调度规则与分段阅读中“最少 至 最多”两个框 */
+.range-inputs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.range-inputs input {
+  margin-bottom: 0;
+}
+
 /* 总览概览大盘指标（Dashboard Metrics Bar） */
 .metrics-grid {
   display: grid;

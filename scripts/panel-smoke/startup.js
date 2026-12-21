@@ -44,7 +44,8 @@ module.exports = async function startupScenarios({ scenario, start, login, start
 
     const panel = await start({ dataDir });
     const migrated = JSON.parse(fs.readFileSync(file, "utf8"));
-    assert.deepStrictEqual(migrated.defaults, { duration: "30" });
+    // 旧的阅读时长同时移到了调度规则（这里没有规则），全局默认中不再有它
+    assert.deepStrictEqual(migrated.defaults, {});
     assert.deepStrictEqual(
       migrated.accounts.map((account) => [account.id, account.overrides]),
       [
@@ -53,7 +54,7 @@ module.exports = async function startupScenarios({ scenario, start, login, start
         ["plain", undefined],
       ]
     );
-    assert.deepStrictEqual([...migrated.migrations].sort(), ["drop-profile-name", "duration-jitter-to-max", "legacy-selenium-url"]);
+    assert.deepStrictEqual([...migrated.migrations].sort(), ["drop-profile-name", "duration-to-schedules", "legacy-selenium-url"]);
     await panel.close();
 
     // 迁移只做一次：之后在面板中主动填写的同一地址重启后保留
@@ -64,44 +65,68 @@ module.exports = async function startupScenarios({ scenario, start, login, start
     assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).defaults.seleniumUrl, "http://selenium:4444", "迁移过一次后不再清空");
   });
 
-  await scenario("“时长随机增加”换成“阅读时长上限”：按原来的范围换算，只做一次", async () => {
+  await scenario("阅读时长从运行配置移到调度规则：按每个账号原来的时长与随机范围写进规则（没改过的按旧的内置默认 10 分钟），只做一次", async () => {
     const dataDir = tempDir();
     const file = path.join(dataDir, "panel.json");
+    const daily = (id, time) => ({ id, type: "daily", times: [time], enabled: true });
     const legacy = {
       version: 1,
       auth: { passwordHash: await hashPassword("old-password") },
-      defaults: { duration: "30", durationJitter: 10 },
+      defaults: { duration: "30", durationMax: 40, speed: "fast" },
       accounts: [
-        { id: "inherit", name: "继承", overrides: {} },
-        { id: "own", name: "自己的时长", overrides: { duration: 60 } },
-        { id: "off", name: "关闭随机", overrides: { durationJitter: 0 } },
+        { id: "inherit", name: "继承", overrides: {}, schedules: [daily("r1", "06:00")] },
+        { id: "own", name: "自己的时长", overrides: { duration: 60 }, schedules: [daily("r2", "07:00"), daily("r3", "21:00")] },
+        { id: "jitter", name: "旧的随机增加", overrides: { durationMax: 0, durationJitter: 5 }, schedules: [daily("r4", "08:00")] },
+        { id: "none", name: "没有规则", overrides: { duration: 15 } },
       ],
     };
     fs.writeFileSync(file, JSON.stringify(legacy), { mode: 0o600 });
     const panel = await startAuthed({ dataDir });
     const migrated = JSON.parse(fs.readFileSync(file, "utf8"));
-    assert.deepStrictEqual(migrated.defaults, { duration: "30", durationMax: 40 });
+    assert.deepStrictEqual(migrated.defaults, { speed: "fast" });
     assert.deepStrictEqual(
-      migrated.accounts.map((account) => [account.id, account.overrides]),
+      migrated.accounts.map((account) => [account.id, account.overrides, (account.schedules || []).map((rule) => [rule.minutes, rule.maxMinutes])]),
       [
-        ["inherit", {}],
-        ["own", { duration: 60, durationMax: 70 }],
-        ["off", { durationMax: 0 }],
+        ["inherit", {}, [[30, 40]]],
+        // 账号自己的阅读时长 60 已经超过继承的上限 40：原来就不随机
+        ["own", {}, [[60, undefined], [60, undefined]]],
+        // 账号把上限设成 0（不随机）
+        ["jitter", {}, [[30, undefined]]],
+        ["none", {}, []],
       ]
     );
-    assert.ok(migrated.migrations.includes("duration-jitter-to-max"));
-    const effective = (await panel.call("GET", "api/accounts/own")).json.effective;
-    assert.deepStrictEqual([effective.duration, effective.durationMax, "durationJitter" in effective], [60, 70, false]);
+    assert.ok(migrated.migrations.includes("duration-to-schedules"));
+    const schedules = (await panel.call("GET", "api/accounts/inherit/schedules")).json.schedules;
+    assert.match(schedules[0].description, /每次读 30–40 分钟/);
     await panel.close();
 
-    // 迁移只做一次：之后手工写回的旧字段不再换算（运行时忽略），已有的上限也不被改动
+    // 迁移只做一次：之后手工写回的旧字段不再换算（运行时忽略）
     const edited = JSON.parse(fs.readFileSync(file, "utf8"));
-    edited.defaults.durationJitter = 5;
+    edited.defaults.duration = 99;
     fs.writeFileSync(file, JSON.stringify(edited), { mode: 0o600 });
     await (await start({ dataDir })).close();
     const again = JSON.parse(fs.readFileSync(file, "utf8"));
-    assert.deepStrictEqual(again.defaults, { duration: "30", durationMax: 40, durationJitter: 5 });
-    assert.strictEqual(again.migrations.filter((name) => name === "duration-jitter-to-max").length, 1);
+    assert.strictEqual(again.defaults.duration, 99);
+    assert.deepStrictEqual(again.accounts[0].schedules[0].minutes, 30);
+    assert.strictEqual(again.migrations.filter((name) => name === "duration-to-schedules").length, 1);
+
+    // 从没改过阅读时长（panel.json 中没有旧字段）的老用户：旧版按内置默认 10 分钟读，迁移后规则也是 10 分钟，不是新的默认 30
+    const plainDir = tempDir();
+    const plainFile = path.join(plainDir, "panel.json");
+    fs.writeFileSync(
+      plainFile,
+      JSON.stringify({
+        version: 1,
+        auth: { passwordHash: await hashPassword("old-password") },
+        defaults: {},
+        accounts: [{ id: "plain", name: "默认时长", overrides: {}, schedules: [daily("p1", "06:00")] }],
+      }),
+      { mode: 0o600 }
+    );
+    await (await start({ dataDir: plainDir })).close();
+    const plain = JSON.parse(fs.readFileSync(plainFile, "utf8"));
+    assert.deepStrictEqual([plain.accounts[0].schedules[0].minutes, "maxMinutes" in plain.accounts[0].schedules[0]], [10, false]);
+    assert.ok(plain.migrations.includes("duration-to-schedules"));
   });
 
   await scenario("panel.json 修改前保存上一版；损坏时备份损坏文件并从上一版恢复，上一版也不可用时拒绝启动", async () => {

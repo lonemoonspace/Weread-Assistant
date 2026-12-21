@@ -58,22 +58,23 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
 
     const updated = await panel.call("PATCH", "api/settings", {
       settings: { timezone: "Europe/Berlin", maxConcurrentRuns: "2" },
-      defaults: { duration: 68, speed: "normal" },
+      defaults: { loginTimeout: 68, speed: "normal" },
     });
     assert.strictEqual(updated.status, 200);
     assert.strictEqual(updated.json.settings.timezone, "Europe/Berlin");
     assert.strictEqual(updated.json.settings.maxConcurrentRuns, 2);
-    assert.strictEqual(updated.json.defaults.duration, 68);
+    assert.strictEqual(updated.json.defaults.loginTimeout, 68);
 
     const invalid = [
       [{ settings: { timezone: "Mars/Base" } }, /时区不是有效的时区/],
       [{ settings: { maxConcurrentRuns: 0 } }, /同时运行的账号数 必须在 1–10 之间/],
       [{ settings: { vncUrl: "ftp://host" } }, /noVNC 地址只能是 http 或 https 地址/],
       [{ settings: { bogus: 1 } }, /未知的设置项：bogus/],
-      [{ defaults: { duration: 0 } }, /阅读时长（分钟） 必须在 1–1440 之间/],
-      [{ defaults: { duration: "9".repeat(400) } }, /阅读时长（分钟） 超出允许的范围/],
-      [{ defaults: { durationMax: 60 } }, /阅读时长上限（分钟）（60）不能小于阅读时长（68 分钟）/],
-      [{ defaults: { duration: 30, durationMax: 20 } }, /阅读时长上限（分钟）（20）不能小于阅读时长（30 分钟）/],
+      [{ defaults: { loginTimeout: 0 } }, /等待扫码时长（分钟） 必须在 1–1440 之间/],
+      [{ defaults: { loginTimeout: "9".repeat(400) } }, /等待扫码时长（分钟） 超出允许的范围/],
+      // 读多少分钟在调度规则与立即运行中设置，不再是运行配置
+      [{ defaults: { duration: 30 } }, /未知的配置项：duration/],
+      [{ defaults: { durationMax: 60 } }, /未知的配置项：durationMax/],
       [{ defaults: { selection: 9 } }, /选书方式 只能是/],
       [{ defaults: { dataDir: "/etc" } }, /未知的配置项：dataDir/],
       [{ defaults: { webhookUrl: "ftp://hook" } }, /Webhook 地址必须是以 http:\/\/ 或 https:\/\/ 开头的地址/],
@@ -92,7 +93,7 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
     // 其中一项非法时整个请求都不生效
     const partial = await panel.call("PATCH", "api/settings", {
       settings: { timezone: "Asia/Tokyo" },
-      defaults: { duration: 0 },
+      defaults: { loginTimeout: 0 },
     });
     assert.strictEqual(partial.status, 400);
     assert.strictEqual((await panel.call("GET", "api/settings")).json.settings.timezone, "Europe/Berlin");
@@ -110,31 +111,25 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
 
   await scenario("配置合并：账号覆盖 > 全局默认 > 内置默认，数据目录等由面板按账号设置", async () => {
     const panel = await startAuthed();
-    await panel.call("PATCH", "api/settings", { defaults: { duration: 68, speed: "normal" } });
+    await panel.call("PATCH", "api/settings", { defaults: { loginTimeout: 68, speed: "normal" } });
     await panel.call("POST", "api/accounts", { id: "me", name: "小明" });
     await panel.call("PATCH", "api/accounts/me", { overrides: { speed: "fast", selection: "-1" } });
 
     const detail = await panel.call("GET", "api/accounts/me");
     assert.deepStrictEqual(detail.json.account.overrides, { speed: "fast", selection: -1 });
     const effective = detail.json.effective;
-    assert.strictEqual(effective.duration, 68, "继承全局默认");
+    assert.strictEqual(effective.loginTimeout, 68, "继承全局默认");
     assert.strictEqual(effective.speed, "fast", "账号覆盖优先");
     assert.strictEqual(effective.selection, -1);
-    assert.strictEqual(effective.loginTimeout, 15, "内置默认");
-    for (const key of ["dataDir", "accountName"]) {
+    assert.strictEqual(effective.screenshot, true, "内置默认");
+    for (const key of ["dataDir", "accountName", "duration"]) {
       assert.ok(!(key in effective), `${key} 不应出现在接口中`);
     }
-    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: "abc" } })).status, 400);
-
-    // 阅读时长上限：账号填的上限与实际的阅读时长（这里继承全局默认 68）比较；上一层的上限比账号的阅读时长小时照常保存，运行时固定按阅读时长读
-    const lowMax = await panel.call("PATCH", "api/accounts/me", { overrides: { durationMax: 50 } });
-    assert.strictEqual(lowMax.status, 400);
-    assert.match(lowMax.json.message, /不能小于阅读时长（68 分钟）/);
-    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: 60, durationMax: 80 } })).status, 200);
-    await panel.call("PATCH", "api/settings", { defaults: { durationMax: 70 } });
-    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { duration: 90, durationMax: null } })).status, 200);
-    await panel.call("PATCH", "api/settings", { defaults: { durationMax: null } });
-    await panel.call("PATCH", "api/accounts/me", { overrides: { duration: null } });
+    assert.strictEqual((await panel.call("PATCH", "api/accounts/me", { overrides: { loginTimeout: "abc" } })).status, 400);
+    // 读多少分钟不能按账号覆盖
+    const duration = await panel.call("PATCH", "api/accounts/me", { overrides: { duration: 30 } });
+    assert.strictEqual(duration.status, 400);
+    assert.match(duration.json.message, /未知的配置项：duration/);
 
     await panel.call("PATCH", "api/accounts/me", { overrides: { speed: null } });
     assert.strictEqual((await panel.call("GET", "api/accounts/me")).json.effective.speed, "normal");
@@ -193,8 +188,9 @@ module.exports = async function settingsScenarios({ scenario, startAuthed }) {
     }
     const schema = (await panel.call("GET", "api/schema")).json;
     const keys = schema.fields.map((field) => field.key);
-    assert.ok(keys.includes("duration") && keys.includes("barkKey"));
-    for (const key of ["dataDir", "accountName"]) {
+    assert.ok(keys.includes("speed") && keys.includes("barkKey"));
+    // 读多少分钟在调度页与立即运行时设置，不在配置表单中
+    for (const key of ["dataDir", "accountName", "duration", "durationMax"]) {
       assert.ok(!keys.includes(key), key);
     }
     assert.strictEqual(schema.fields.find((field) => field.key === "barkKey").secret, true);

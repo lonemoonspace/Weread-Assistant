@@ -10,7 +10,7 @@ const { MAX_CATCHUPS_PER_DAY } = require("./goal");
 const { dateInZone } = require("./dates");
 const { CHECK_IN_MINUTES, todayStats } = require("./stats");
 const { AUTO_TRIGGERS, RETRYABLE_ERROR_KINDS, RETRY_DELAYS_MS, retriesLeftFor, retryDelayMs } = require("./retry");
-const { describeSchedule, jitterOf, nextRuns } = require("./schedules");
+const { MAX_RUN_MINUTES, describeSchedule, drawMinutes, jitterOf, nextRuns } = require("./schedules");
 const { minuteOf, planSegments } = require("./split");
 
 // 晚间提醒时间的格式，与配置项保存时的校验同一个正则
@@ -25,7 +25,7 @@ const WARN_AT_PATTERN = CONFIG_SCHEMA.find((field) => field.key === "checkinWarn
  * - 扫码后补读：自动运行因扫码超时失败后，当天先不补跑；之后同一天里任何一次运行成功（说明已重新登录）就解除，
  *   成功的是「仅登录」时接着补读：已过目标检查时间的按每日目标补差额，否则补读失败那次剩下的分钟
  * - 分段阅读：账号设了 split 时，每天第一次检查时在时段内随机排几段阅读，到点加入队列（trigger 为 split，失败照常重试）；
- *   当天读满 split.minutes 后取消剩下的段，与调度规则同时使用时两者叠加
+ *   当天读满今天的目标（split.minutes，有 maxMinutes 时每天在两者之间随机定）后取消剩下的段，与调度规则同时使用时两者叠加
  * - 晚间断签预警：到账号配置的 checkinWarningAt，今天还没打卡、也没有正在进行或今天还会进行的运行时，经通知渠道提醒一次
  * - 启动时恢复：面板启动 startupDelayMs 后，恢复上次停止时被中断的自动运行、补触发停机期间错过的调度、执行过期的待办，
  *   都只处理宽限时间（面板设置 catchupGraceMinutes）以内的
@@ -161,19 +161,30 @@ function storedSplitPlans(raw, file) {
   return plans;
 }
 
-// 待办中的分钟数交给运行队列：null 与旧版本写入的 0 都表示按配置的时长
+// 待办中的分钟数交给运行队列：null 与旧版本写入的 0 都表示按默认的分钟数（DEFAULT_RUN_MINUTES）
 const minutesOption = (minutes) => (Number.isInteger(minutes) && minutes > 0 ? minutes : null);
+// 待办中记下的随机范围（planner.json 可能被手工改坏），只用于写日志
+const validRange = (range) =>
+  isPlainObject(range) &&
+  Number.isInteger(range.min) &&
+  Number.isInteger(range.max) &&
+  range.min >= 1 &&
+  range.min < range.max &&
+  range.max <= MAX_RUN_MINUTES
+    ? { min: range.min, max: range.max }
+    : null;
 
 const minutesBetween = (from, to) => Math.max(0, Math.round((to - from) / 60000));
 const formatTime = (ts) => new Date(ts).toISOString();
 
 // 重试或恢复时补读的分钟数：开始过的运行为计划时长减去已读（可能为 0，即已经读满），
-// 还没开始的（排队时被中断、启动前失败）为 null，表示按配置的时长
+// 还没开始的（排队时被中断、启动前失败）为加入队列时定好的分钟数；旧版本留下的没有计划时长的记录为 null（按默认）
 function remainingMinutes(run) {
+  const planned = Number(run.plannedMinutes) || 0;
   if (!run.startedAt) {
-    return null;
+    return planned > 0 ? planned : null;
   }
-  return Math.max(0, (Number(run.plannedMinutes) || 0) - (Number(run.minutes) || 0));
+  return Math.max(0, planned - (Number(run.minutes) || 0));
 }
 
 // 面板代发失败通知：子进程崩溃或超时被结束时自己来不及发
@@ -263,7 +274,7 @@ function createPlanner({
     if (delay === 0) {
       save();
       try {
-        const run = runner.enqueue(accountId, { mode: "read", trigger: "schedule", scheduleId: rule.id });
+        const run = runner.enqueue(accountId, { mode: "read", trigger: "schedule", scheduleId: rule.id, ...drawMinutes(rule, random) });
         console.info(`${label}，运行 ${run.id}`);
       } catch (e) {
         if (e instanceof PanelError) {
@@ -275,7 +286,8 @@ function createPlanner({
       return;
     }
     const dueAt = clock.now() + delay * 60000;
-    addPending({ kind: "schedule", accountId, scheduleId: rule.id, dueAt: formatTime(dueAt), delayedMinutes: delay });
+    // 读多少分钟现在就定下来，记在待办中（规则之后被修改或删除也不影响这一次）
+    addPending({ kind: "schedule", accountId, scheduleId: rule.id, dueAt: formatTime(dueAt), delayedMinutes: delay, ...drawMinutes(rule, random) });
     console.info(`${label}，随机延后 ${delay} 分钟，${formatTime(dueAt)} 加入队列`);
   }
 
@@ -491,7 +503,14 @@ function createPlanner({
 
   // ---------- 分段阅读 ----------
 
-  const splitKey = (split) => JSON.stringify([split.minutes, split.from, split.to, split.minSegment, split.maxSegment]);
+  const splitKey = (split) => JSON.stringify([split.minutes, split.maxMinutes || null, split.from, split.to, split.minSegment, split.maxSegment]);
+  // 今天要读的分钟数：设了上限时在 minutes–maxMinutes 之间随机，排计划时定下来，存在计划的 target 中
+  const drawSplitTarget = (split) => {
+    const max = Number.isInteger(split.maxMinutes) && split.maxMinutes > split.minutes ? split.maxMinutes : split.minutes;
+    return split.minutes + Math.floor(random() * (max - split.minutes + 1));
+  };
+  // 计划中的今天目标；旧版本排的计划没有 target，按 split.minutes
+  const targetOf = (plan, split) => (plan && Number.isInteger(plan.target) && plan.target > 0 ? plan.target : split.minutes);
   const activeSplit = (account) => (account && account.enabled && account.split && account.split.enabled ? account.split : null);
 
   // 今天的分段计划（不是今天的或格式不对的当作没有）
@@ -517,10 +536,11 @@ function createPlanner({
       return plan;
     }
     const read = todayStats(panelDataDir, account.id, { timezone, now: new Date(now) }).minutes;
+    const target = drawSplitTarget(split);
     // 现在是今天的第几分钟（墙上时间），下一分钟起才排
     const wallMinute = Math.floor((((now + zoneOffsetMs(now, timezone)) % 86400000) + 86400000) % 86400000 / 60000);
     const segments = planSegments({
-      total: split.minutes - read,
+      total: target - read,
       start: Math.max(minuteOf(split.from), wallMinute + 1),
       end: minuteOf(split.to),
       minSegment: split.minSegment,
@@ -529,12 +549,13 @@ function createPlanner({
     }).map(({ time, minutes }) => ({ at: formatTime(zonedTime(today, time, timezone)), time, minutes, status: "planned" }));
     // 设置变了重新排时，已经开始、跳过或取消的段留作记录
     const kept = plan ? plan.segments.filter((segment) => segment.status !== "planned") : [];
-    state.splits[account.id] = { date: today, key, segments: [...kept, ...segments] };
+    state.splits[account.id] = { date: today, key, target, segments: [...kept, ...segments] };
     save();
     const text = segments.map((segment) => `${segment.time} ${segment.minutes} 分钟`).join("、");
+    const goal = target === split.minutes ? `${target} 分钟` : `${target} 分钟（在 ${split.minutes}–${split.maxMinutes} 之间随机）`;
     console.info(
       segments.length > 0
-        ? `分段阅读：账号 ${account.id} 今天（${today}）排了 ${segments.length} 段：${text}`
+        ? `分段阅读：账号 ${account.id} 今天（${today}）读 ${goal}，排了 ${segments.length} 段：${text}`
         : `分段阅读：账号 ${account.id} 今天（${today}）已读 ${read} 分钟或时段已过，不再排`
     );
     return state.splits[account.id];
@@ -555,13 +576,14 @@ function createPlanner({
       return;
     }
     const split = activeSplit(account);
+    const target = targetOf(plan, split);
     const read = todayStats(panelDataDir, accountId, { timezone, now: new Date(now) }).minutes;
-    if (read >= split.minutes) {
+    if (read >= target) {
       for (const segment of planned) {
         segment.status = "cancelled";
       }
       save();
-      console.info(`分段阅读：账号 ${accountId} 今天已读 ${read} 分钟，达到 ${split.minutes} 分钟，取消剩下的 ${planned.length} 段`);
+      console.info(`分段阅读：账号 ${accountId} 今天已读 ${read} 分钟，达到 ${target} 分钟，取消剩下的 ${planned.length} 段`);
       return;
     }
     const [segment] = planned;
@@ -579,11 +601,11 @@ function createPlanner({
     if (runner.isActive(accountId) || state.pending.some((item) => item.accountId === accountId)) {
       return;
     }
-    const minutes = Math.min(segment.minutes, split.minutes - read);
+    const minutes = Math.min(segment.minutes, target - read);
     const run = enqueue(
       accountId,
       { trigger: "split", minutes, delayedMinutes: minutesBetween(dueAt, now) },
-      `分段阅读（原定 ${segment.time}，读 ${minutes} 分钟，今天已读 ${read}/${split.minutes} 分钟）`
+      `分段阅读（原定 ${segment.time}，读 ${minutes} 分钟，今天已读 ${read}/${target} 分钟）`
     );
     segment.status = run ? "started" : "skipped";
     if (run) {
@@ -710,9 +732,13 @@ function createPlanner({
     } else if (item.kind === "schedule") {
       // 因账号忙而顺延过时从第一次到期算起，记录的延后包括顺延的时间
       const late = minutesBetween(Date.parse(item.firstDueAt || item.dueAt), clock.now());
+      // 旧版本写入的待办没有分钟数：按规则现在的设置定
+      const drawn = minutesOption(item.minutes)
+        ? { minutes: item.minutes, minutesRange: validRange(item.minutesRange) }
+        : drawMinutes(((findAccount(store.get(), item.accountId) || {}).schedules || []).find((rule) => rule.id === item.scheduleId), random);
       enqueue(
         item.accountId,
-        { trigger: "schedule", scheduleId: item.scheduleId, delayedMinutes: item.delayedMinutes + late },
+        { trigger: "schedule", scheduleId: item.scheduleId, delayedMinutes: item.delayedMinutes + late, ...drawn },
         `定时触发（规则 ${item.scheduleId}，随机延后 ${item.delayedMinutes} 分钟）`
       );
     }
@@ -815,7 +841,7 @@ function createPlanner({
         const latest = missed.at(-1);
         enqueue(
           account.id,
-          { trigger: "schedule", scheduleId: rule.id, delayedMinutes: minutesBetween(latest, now) },
+          { trigger: "schedule", scheduleId: rule.id, delayedMinutes: minutesBetween(latest, now), ...drawMinutes(rule, random) },
           `补触发停机期间错过的调度（${label}，原定 ${formatTime(latest)}）`
         );
       }
@@ -889,7 +915,13 @@ function createPlanner({
       return {
         pending,
         catchups: { count, max: MAX_CATCHUPS_PER_DAY, blocked: Boolean(blocked), waitingLogin: Boolean(loginWait) },
-        split: plan ? { date: plan.date, segments: plan.segments.map(({ at, minutes, status }) => ({ at, minutes, status })) } : null,
+        split: plan
+          ? {
+              date: plan.date,
+              target: Number.isInteger(plan.target) ? plan.target : null,
+              segments: plan.segments.map(({ at, minutes, status }) => ({ at, minutes, status })),
+            }
+          : null,
       };
     },
 

@@ -3,7 +3,8 @@ const { TIME_PATTERN } = require("./schedules");
 
 /**
  * 分段阅读：在手写的调度规则之外可选的另一种调度方式。账号的 split 为
- * { enabled, minutes, from, to, minSegment, maxSegment }：每天在 from–to（面板时区）之间读 minutes 分钟，
+ * { enabled, minutes, maxMinutes?, from, to, minSegment, maxSegment }：每天在 from–to（面板时区）之间读 minutes 分钟；
+ * 有 maxMinutes（大于 minutes）时，计划器每天在 minutes–maxMinutes 之间随机定当天读多少分钟。
  * 由计划器在每天第一次检查时排成几段，每段 minSegment–maxSegment 分钟（分不开时只有最后一段更短），开始时间与长度随机，相邻两段至少间隔 SEGMENT_GAP_MINUTES。
  * null 表示不使用。执行见 planner.js
  */
@@ -13,7 +14,7 @@ const MIN_SEGMENT_MINUTES = 5;
 const MAX_SEGMENT_MINUTES = 240;
 // 相邻两段之间至少间隔的分钟数（上一段的结束到下一段的开始），留出启动浏览器、登录与重试的时间
 const SEGMENT_GAP_MINUTES = 30;
-const FIELDS = ["enabled", "minutes", "from", "to", "minSegment", "maxSegment"];
+const FIELDS = ["enabled", "minutes", "maxMinutes", "from", "to", "minSegment", "maxSegment"];
 
 const minuteOf = (time) => {
   const [hour, minute] = time.split(":").map(Number);
@@ -50,6 +51,15 @@ function normalizeSplit(raw) {
   if (!isCount(raw.minutes, 1, MAX_SPLIT_MINUTES)) {
     throw badRequest(`每天阅读的分钟数必须是 1–${MAX_SPLIT_MINUTES} 的整数：${raw.minutes}`);
   }
+  const hasMax = raw.maxMinutes !== undefined && raw.maxMinutes !== null;
+  if (hasMax && !isCount(raw.maxMinutes, 1, MAX_SPLIT_MINUTES)) {
+    throw badRequest(`每天最多阅读的分钟数必须是 1–${MAX_SPLIT_MINUTES} 的整数：${raw.maxMinutes}`);
+  }
+  if (hasMax && raw.maxMinutes < raw.minutes) {
+    throw badRequest(`每天最多阅读的分钟数（${raw.maxMinutes}）不能小于最少（${raw.minutes}）`);
+  }
+  // 不随机时不保存上限
+  const maxMinutes = hasMax && raw.maxMinutes > raw.minutes ? raw.maxMinutes : null;
   for (const key of ["from", "to"]) {
     if (typeof raw[key] !== "string" || !TIME_PATTERN.test(raw[key])) {
       throw badRequest(`时段的${key === "from" ? "开始" : "结束"}时间格式应为 HH:MM（00:00–23:59）：${raw[key]}`);
@@ -66,14 +76,16 @@ function normalizeSplit(raw) {
   }
   const window = minuteOf(raw.to) - minuteOf(raw.from);
   const capacity = capacityOf(window, raw.maxSegment);
-  if (capacity < raw.minutes) {
+  const most = maxMinutes || raw.minutes;
+  if (capacity < most) {
     throw badRequest(
-      `${raw.from}–${raw.to} 之间每段最长 ${raw.maxSegment} 分钟、段间隔 ${SEGMENT_GAP_MINUTES} 分钟，最多能读 ${capacity} 分钟，排不下 ${raw.minutes} 分钟：请放宽时段或加长每段`
+      `${raw.from}–${raw.to} 之间每段最长 ${raw.maxSegment} 分钟、段间隔 ${SEGMENT_GAP_MINUTES} 分钟，最多能读 ${capacity} 分钟，排不下 ${most} 分钟：请放宽时段或加长每段`
     );
   }
   return {
     enabled: raw.enabled !== false,
     minutes: raw.minutes,
+    ...(maxMinutes ? { maxMinutes } : {}),
     from: raw.from,
     to: raw.to,
     minSegment: raw.minSegment,
