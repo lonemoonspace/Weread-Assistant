@@ -138,4 +138,33 @@ module.exports = async function securityScenarios({ scenario, start, login }) {
     assert.strictEqual(page.headers.get("strict-transport-security"), null);
     assert.match((await panel.request("assets/app/main.js")).headers.get("cache-control"), /max-age/, "静态文件照常缓存");
   });
+
+  await scenario("静态文件地址带内容摘要：升级后浏览器不会用缓存的旧页面文件；子路径下同样有效", async () => {
+    for (const [basePath, prefix] of [["/", ""], ["/weread/", "/weread/"]]) {
+      const panel = await start({ password: "correct-horse", basePath });
+      const cookie = sessionCookie(await login(panel, "correct-horse"));
+      const pages = [await panel.request(`${prefix}login`), await panel.request(prefix, { cookie })];
+      const roots = new Set();
+      for (const page of pages) {
+        const urls = [...page.text.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
+        assert.ok(urls.length >= 4);
+        for (const url of urls) {
+          assert.match(url, /^assets\/v-[0-9a-f]{12}\//, "页面中的静态文件都带摘要");
+          roots.add(url.split("/").slice(0, 2).join("/"));
+          const res = await panel.request(`${prefix}${url}`);
+          assert.strictEqual(res.status, 200, url);
+          assert.strictEqual(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
+        }
+      }
+      assert.strictEqual(roots.size, 1);
+      // 模块之间用相对路径引用，同样落在带摘要的目录下
+      const [root] = roots;
+      assert.strictEqual((await panel.request(`${prefix}${root}/app/pages/account-schedules.js`)).status, 200);
+      // 其他版本的摘要返回 404，不会把新文件按旧地址长期缓存
+      const other = await panel.request(`${prefix}assets/v-000000000000/app/main.js`);
+      assert.strictEqual(other.status, 404);
+      assert.doesNotMatch(other.headers.get("cache-control") || "", /immutable/);
+      await panel.close();
+    }
+  });
 };

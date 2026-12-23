@@ -861,15 +861,51 @@ button.small,
   margin-bottom: 0;
 }
 
-/* 调度规则与分段阅读中“最少 至 最多”两个框 */
+/* 同一行的输入框沿底部对齐：某个标签折成两行时不会把自己的输入框顶低 */
+.rule-fields > label {
+  display: flex;
+  flex-direction: column;
+  row-gap: calc(var(--pico-spacing) * 0.25);
+}
+
+.rule-fields > label > :is(input, select, .range-inputs) {
+  margin-top: auto;
+}
+
+/* 调度规则与分段阅读中“最少 至 最多”两个框，上下间距与单个输入框相同 */
 .range-inputs {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  margin-bottom: var(--pico-spacing);
 }
 
+/* 框较窄，去掉增减箭头占的位置，保证能看全 4 位数 */
 .range-inputs input {
+  min-width: 0;
   margin-bottom: 0;
+  padding-inline: 0.6rem;
+  appearance: textfield;
+}
+
+.range-inputs input::-webkit-inner-spin-button {
+  appearance: none;
+}
+
+/* 桌面宽度下排成一行，两个框的一项分得更宽，放不下时换行（手机宽度为单列，沿用 .grid） */
+@media (min-width: 768px) {
+  .rule-fields {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .rule-fields > label {
+    flex: 1 1 7rem;
+  }
+
+  .rule-fields > .range-field {
+    flex: 1.4 1 9.5rem;
+  }
 }
 
 /* 总览概览大盘指标（Dashboard Metrics Bar） */
