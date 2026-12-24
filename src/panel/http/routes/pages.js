@@ -22,7 +22,8 @@ function assetsHash(dir = ASSETS_DIR) {
   return hash.digest("hex").slice(0, 12);
 }
 
-// 读取页面，把其中的静态文件地址换成带摘要的目录
+// 读取页面，把其中的静态文件地址换成带摘要的目录。只认 src="assets/…" 与 href="assets/…" 这种双引号写法，
+// 页面中不要用别的写法引用静态文件（panel-smoke 会检查没有漏换的地址）
 function loadPage(name, versionedPrefix) {
   return fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8").replace(/(\s(?:src|href)=")assets\//g, `$1${versionedPrefix}/`);
 }

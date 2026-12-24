@@ -148,6 +148,8 @@ module.exports = async function securityScenarios({ scenario, start, login }) {
       for (const page of pages) {
         const urls = [...page.text.matchAll(/\s(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
         assert.ok(urls.length >= 4);
+        // 单引号、srcset 等写法不会被替换，页面中不能留下不带摘要的地址
+        assert.doesNotMatch(page.text, /assets\/(?!v-[0-9a-f]{12}\/)/, "页面中有漏换摘要的静态文件地址");
         for (const url of urls) {
           assert.match(url, /^assets\/v-[0-9a-f]{12}\//, "页面中的静态文件都带摘要");
           roots.add(url.split("/").slice(0, 2).join("/"));
