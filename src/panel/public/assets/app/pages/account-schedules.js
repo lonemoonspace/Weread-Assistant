@@ -225,7 +225,7 @@ const SplitCard = {
       <template v-if="view">
         <div class="grid rule-fields">
           <label class="range-field">
-            每天读（分钟，最少 至 最多）
+            每天读（分钟）
             <span class="range-inputs">
               <input type="number" min="1" max="1440" aria-label="每天最少读（分钟）" v-model.number="form.minutes">
               <span>至</span>
@@ -251,9 +251,7 @@ const SplitCard = {
         </div>
         <p v-if="shortLast" class="muted">分不成每段都在 {{ form.minSegment }}–{{ form.maxSegment }} 分钟：前面各段读 {{ form.maxSegment }} 分钟，最后一段只读 {{ shortLast }} 分钟。</p>
         <p v-if="view.split && view.split.enabled" class="muted">
-          <template v-if="view.split.maxMinutes && view.plan && view.plan.target">今天在 {{ view.split.minutes }}–{{ view.split.maxMinutes }} 分钟之间随机定为 {{ target }} 分钟，</template>
-          今天已读 {{ view.today.minutes }}/{{ target }} 分钟。
-          <template v-if="segments.length">今天的安排：{{ segments.join("、") }}。</template>
+          <template v-if="view.split.maxMinutes && view.plan && view.plan.target">今天在 {{ view.split.minutes }}–{{ view.split.maxMinutes }} 分钟之间随机定为 {{ target }} 分钟，</template>今天已读 {{ view.today.minutes }}/{{ target }} 分钟。<template v-if="segments.length">今天的安排：{{ segments.join("、") }}。</template>
           <template v-else>今天没有要读的段（已读满或时段已过）。</template>
         </p>
         <p v-if="error" class="error-text">{{ error }}</p>
@@ -411,7 +409,7 @@ export const SchedulesTab = {
             <input type="number" min="0" max="30" v-model.number="rule.jitterMinutes">
           </label>
           <label class="range-field">
-            每次读（分钟，最少 至 最多）
+            每次读（分钟）
             <span class="range-inputs">
               <input type="number" min="1" max="1440" aria-label="每次最少读（分钟）" v-model.number="rule.minutes">
               <span>至</span>

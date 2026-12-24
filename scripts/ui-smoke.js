@@ -266,6 +266,33 @@ function helpers(driver, prefix) {
       }
       throw new Error(`找不到表单项“${label}”`);
     },
+    // 桌面宽度下，调度规则、分段阅读与每日目标各自一行的输入框上下对齐（标签折行时也一样），两个框能放下 4 位数
+    async fieldsAligned() {
+      const rows = await driver.executeScript(`
+        return [...document.querySelectorAll(".rule-fields")].map((row) =>
+          [...row.querySelectorAll("input, select")].map((el) => {
+            const { top, bottom } = el.getBoundingClientRect();
+            return [top, bottom];
+          })
+        );
+      `);
+      assert.ok(rows.length >= 3);
+      const clipped = await driver.executeScript(`
+        return [...document.querySelectorAll(".range-inputs input")].filter((el) => {
+          const value = el.value;
+          el.value = "1440";
+          const overflow = el.scrollWidth > el.clientWidth;
+          el.value = value;
+          return overflow;
+        }).length;
+      `);
+      assert.strictEqual(clipped, 0, "两个框应能看全 4 位数");
+      for (const row of rows) {
+        for (const [top, bottom] of row) {
+          assert.ok(Math.abs(top - row[0][0]) <= 1 && Math.abs(bottom - row[0][1]) <= 1, `输入框没有对齐：${JSON.stringify(row)}`);
+        }
+      }
+    },
     async noHorizontalScroll(page) {
       const [scrollWidth, innerWidth] = await driver.executeScript(
         "return [document.documentElement.scrollWidth, window.innerWidth]"
@@ -617,6 +644,13 @@ async function desktop(env, h, driver, results) {
   assert.strictEqual(savedRules.length, 3);
   assert.deepStrictEqual([savedRules[2].minutes, savedRules[2].maxMinutes], [20, 40]);
   await h.shot("10-schedules");
+  await h.waitText(".split-card", "每天读");
+  for (const width of [1280, 1040]) {
+    await driver.manage().window().setRect({ width, height: 1000 });
+    await h.fieldsAligned();
+  }
+  await h.shot("10a-schedules-narrow");
+  await driver.manage().window().setRect({ width: 1280, height: 1000 });
   // 有未保存的修改时离开需要确认：取消则留在调度页，确认后离开且不保存
   const edited = (await driver.findElements(By.css(".schedule-rule")))[2];
   await h.type(await edited.findElement(By.css("input")), "07:45");
@@ -631,7 +665,7 @@ async function desktop(env, h, driver, results) {
     assert.ok((await driver.getCurrentUrl()).endsWith(accept ? "#/accounts/ok-1/config" : "#/accounts/ok-1/schedules"));
   }
   assert.deepStrictEqual((await call("GET", "api/accounts/ok-1/schedules")).schedules[2].times, ["07:30"]);
-  step("调度：添加规则、预览接下来的运行时间、保存后立即生效");
+  step("调度：添加规则、预览接下来的运行时间、保存后立即生效；标签折行时输入框仍对齐");
 
   await h.go("#/accounts/ok-1/schedules");
   // 分段阅读卡片沿用 .goal-card 的样式，每日目标卡片要排除它
