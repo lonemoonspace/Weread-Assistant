@@ -32,8 +32,8 @@
     "docker:image:push:dev": "node scripts/docker-image.js push --tag dev"
   },
   "dependencies": {
-    "@simplewebauthn/server": "14.2.0",
-    "croner": "11.1.0",
+    "@simplewebauthn/server": "14.2.1",
+    "croner": "11.2.1",
     "express": "^5.3.0",
     "jsqr": "^1.4.0",
     "nodemailer": "^10.6.6",
@@ -44,6 +44,6 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "eslint": "10.17.0",
-    "globals": "17.15.0"
+    "globals": "17.15.1"
   }
 }
